@@ -19,6 +19,17 @@ func HandleGit(args []string, ultra bool) Result {
 	raw := combined(r)
 	filtered := ""
 
+	// A non-zero exit on a read subcommand means git itself failed (not a repo, bad args, ...).
+	// The message goes to stderr, leaving stdout empty - which the stdout-only summarizers would
+	// otherwise mis-read (status would report "working tree clean"). Surface the real error and
+	// keep git's exit code.
+	if r.ExitCode != 0 {
+		switch sub {
+		case "status", "st", "diff", "log":
+			return finalize("", r, raw, "git "+sub)
+		}
+	}
+
 	switch sub {
 	case "status", "st":
 		filtered = formatGitStatus(r.Stdout, ultra)

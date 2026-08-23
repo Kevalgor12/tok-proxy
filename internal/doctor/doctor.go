@@ -207,14 +207,20 @@ func checkClaudeHook() []check {
 	return out
 }
 
+// checkCursorHook reports Cursor's integration. Cursor honors the shared Claude Code hook
+// (~/.claude/settings.json) and applies its updatedInput rewrite, so tok intercepts transparently;
+// --enforce instead installs a native deny-and-retry guard in ~/.cursor/hooks.json.
 func checkCursorHook() check {
 	if !util.FileExists(filepath.Join(home(), ".cursor")) {
 		return check{"ok", "Cursor", "not detected on this system (skipped)", ""}
 	}
-	if !util.FileExists(filepath.Join(home(), ".cursor", "hooks", "tok-rewrite.sh")) {
-		return check{"warn", "Cursor hook", "Cursor present but hook not installed", "tok init --cursor"}
+	if hook.ReadRegisteredClaudeCommand() != "" {
+		return check{"ok", "Cursor", "transparent via Claude-compat hook (~/.claude/settings.json)", ""}
 	}
-	return check{"ok", "Cursor hook", "~/.cursor/hooks/tok-rewrite.sh installed", ""}
+	if c, ok := util.ReadFileIfExists(filepath.Join(home(), ".cursor", "hooks.json")); ok && strings.Contains(c, "hook cursor") {
+		return check{"ok", "Cursor", "enforce guard (~/.cursor/hooks.json)", ""}
+	}
+	return check{"warn", "Cursor", "Cursor present but tok hook not installed", "tok init --cursor"}
 }
 
 func home() string {

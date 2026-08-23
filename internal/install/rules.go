@@ -40,18 +40,6 @@ func tokRuleBlock() string {
 	return ruleStart + "\n" + tokRuleText() + "\n" + ruleEnd
 }
 
-// cursorRuleFile is a standalone Cursor rule (.mdc) that tok owns outright. The YAML
-// frontmatter's alwaysApply keeps it active across every project.
-func cursorRuleFile() string {
-	return strings.Join([]string{
-		"---",
-		"description: Use tok to compress shell command output and save tokens",
-		"alwaysApply: true",
-		"---",
-		tokRuleText(),
-	}, "\n") + "\n"
-}
-
 // upsertRulesBlock inserts or refreshes tok's marker block in the rules file at path,
 // creating the file if needed and leaving any surrounding user content untouched. Returns
 // installed / updated / skipped / failed.

@@ -102,7 +102,10 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 	if json.Unmarshal([]byte(payload), &obj) != nil {
 		return "", false
 	}
-	if obj.ToolName != "Bash" {
+	// Claude Code names its shell tool "Bash". Cursor reuses this same PreToolUse contract
+	// (it reads ~/.claude/settings.json and honors hookSpecificOutput.updatedInput) but names
+	// its shell tool "Shell", so accept both to get transparent rewriting in Cursor too.
+	if obj.ToolName != "Bash" && obj.ToolName != "Shell" {
 		return "", false
 	}
 	command, _ := obj.ToolInput["command"].(string)

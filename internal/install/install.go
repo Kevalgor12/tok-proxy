@@ -248,30 +248,41 @@ func countOurs(arr []any, isOurs func(string) bool) int {
 	return n
 }
 
-// installCursor writes tok's instruction rule for Cursor. tok used to register a
-// tok-rewrite.sh PreToolUse hook, but current Cursor hooks (beforeShellExecution) can only
-// allow/deny/ask - they cannot rewrite a command - so that hook never actually took effect.
-// We remove it and drop an instruction rule Cursor reads from ~/.cursor/rules/tok.mdc instead.
+// installCursor wires tok into Cursor transparently. Cursor's native hooks (beforeShellExecution)
+// can only allow/deny/ask, but Cursor also honors Claude Code hooks from ~/.claude/settings.json
+// and applies their hookSpecificOutput.updatedInput - so the same tok PreToolUse hook rewrites
+// Cursor's shell commands silently, exactly like Claude Code (Cursor names its shell tool "Shell";
+// tok's hook accepts it). --enforce falls back to the native deny-and-retry guard for setups where
+// Claude Code hook compatibility is turned off.
 func installCursor(enforce bool) installResult {
 	cursorDir := filepath.Join(home(), ".cursor")
 	if !util.FileExists(cursorDir) {
 		return installResult{tool: "Cursor", status: "not-detected"}
 	}
-	// Clear the ancient, non-functional tok-rewrite.sh script + its legacy preToolUse entry, and
-	// always drop the safe instruction rule as a baseline.
+	// Clear the ancient, non-functional tok-rewrite.sh script + its legacy preToolUse entry.
 	tryUnlink(filepath.Join(cursorDir, "hooks", "tok-rewrite.sh"))
 	removeFromCursor(filepath.Join(cursorDir, "hooks.json"))
-	rulesDir := filepath.Join(cursorDir, "rules")
-	util.EnsureDir(rulesDir)
-	util.WriteFileSafe(filepath.Join(rulesDir, "tok.mdc"), cursorRuleFile())
 
 	hooksPath := filepath.Join(cursorDir, "hooks.json")
-	if !enforce {
-		removeCursorGuard(hooksPath) // clear any guard left by a prior --enforce run
-		return installResult{tool: "Cursor", status: "installed", detail: "v" + constants.Version + ", rule", mode: "instruction"}
+	if enforce {
+		registerCursorGuard(hooksPath, hook.ResolveTokInvocation()+" hook cursor")
+		return installResult{tool: "Cursor", status: "installed", detail: "v" + constants.Version + ", enforce guard", mode: "enforce"}
 	}
-	registerCursorGuard(hooksPath, hook.ResolveTokInvocation()+" hook cursor")
-	return installResult{tool: "Cursor", status: "installed", detail: "v" + constants.Version + ", enforce+rule", mode: "enforce"}
+	// Transparent (default): rely on the shared Claude-compat hook; clear the enforce guard and the
+	// now-redundant instruction rule from older tok versions.
+	removeCursorGuard(hooksPath)
+	tryUnlink(filepath.Join(cursorDir, "rules", "tok.mdc"))
+	ensureClaudeHook()
+	return installResult{tool: "Cursor", status: "installed", detail: "v" + constants.Version + ", transparent via Claude hook", mode: "transparent"}
+}
+
+// ensureClaudeHook writes tok's transparent PreToolUse hook into ~/.claude/settings.json - the file
+// Claude Code reads and that Cursor also honors for command rewriting. Shared by installClaudeCode
+// and installCursor; creates ~/.claude if absent (a Cursor-only user may not have it). Idempotent.
+func ensureClaudeHook() string {
+	claudeDir := filepath.Join(home(), ".claude")
+	util.EnsureDir(claudeDir)
+	return mergeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hook.ClaudeHookCommand())
 }
 
 // registerCursorGuard adds tok's beforeShellExecution deny-and-retry hook to Cursor's hooks.json

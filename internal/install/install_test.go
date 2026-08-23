@@ -15,11 +15,6 @@ func TestGenerators(t *testing.T) {
 	if !strings.Contains(md, "tok-hook-version: 9.9.9") || !strings.Contains(md, "tok git <args>") {
 		t.Errorf("awareness md = %q", md)
 	}
-	// Cursor rule (.mdc) needs alwaysApply frontmatter and the tok guidance.
-	rule := cursorRuleFile()
-	if !strings.Contains(rule, "alwaysApply: true") || !strings.Contains(rule, "prefix each recognized part") {
-		t.Errorf("cursor rule = %q", rule)
-	}
 }
 
 func TestUpsertHookCommand(t *testing.T) {

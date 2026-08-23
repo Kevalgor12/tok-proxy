@@ -47,9 +47,9 @@ func RunVerify(s *store.Store) string {
 		tools = append(tools, toolStatus{name: "Claude Code", installed: "not-detected", mode: "unknown"})
 	}
 
-	// Cursor - instruction rule (~/.cursor/rules/tok.mdc). Cursor's hooks can only allow/deny/ask,
-	// never rewrite a command, so tok can't intercept it transparently.
-	tools = append(tools, instructionStatus("Cursor", filepath.Join(home(), ".cursor", "rules", "tok.mdc")))
+	// Cursor - transparent via the shared Claude Code hook (~/.claude/settings.json), which Cursor
+	// honors and applies as a command rewrite; --enforce instead uses a native deny-and-retry guard.
+	tools = append(tools, cursorStatus())
 
 	// Instruction-mode tools.
 	tools = append(tools, instructionStatus("Copilot (VS Code)", vscodeAwarenessPath()))
@@ -80,6 +80,8 @@ func RunVerify(s *store.Store) string {
 			modeTag = "[transparent]"
 		case "instruction":
 			modeTag = "[instruction]"
+		case "enforce":
+			modeTag = "[enforce]"
 		}
 		lines = append(lines, "  OK   "+util.Pad(t.name, 20, false)+" "+modeTag+v+"   "+t.hookPath)
 		if t.registered != nil && !*t.registered {
@@ -136,6 +138,25 @@ func instructionStatus(name, mdPath string) toolStatus {
 		return toolStatus{name: name, installed: "yes", version: readHookVersion(mdPath), hookPath: tildify(mdPath), mode: "instruction"}
 	}
 	return toolStatus{name: name, installed: "not-detected", mode: "instruction"}
+}
+
+// cursorStatus reports Cursor's integration. Cursor honors the shared Claude Code hook
+// (~/.claude/settings.json) and applies its updatedInput rewrite, so tok intercepts transparently.
+// --enforce instead installs a native deny-and-retry guard in ~/.cursor/hooks.json.
+func cursorStatus() toolStatus {
+	if !util.FileExists(filepath.Join(home(), ".cursor")) {
+		return toolStatus{name: "Cursor", installed: "not-detected", mode: "transparent"}
+	}
+	if hook.ReadRegisteredClaudeCommand() != "" {
+		return toolStatus{name: "Cursor", installed: "yes", mode: "transparent",
+			hookPath: tildify(filepath.Join(home(), ".claude", "settings.json")) + " (Claude-compat)", registered: boolPtr(true)}
+	}
+	if c, ok := util.ReadFileIfExists(filepath.Join(home(), ".cursor", "hooks.json")); ok && strings.Contains(c, "hook cursor") {
+		return toolStatus{name: "Cursor", installed: "yes", mode: "enforce",
+			hookPath: tildify(filepath.Join(home(), ".cursor", "hooks.json"))}
+	}
+	return toolStatus{name: "Cursor", installed: "no", mode: "transparent",
+		note: "detected but hook not registered - run: tok init --cursor"}
 }
 
 // ruleStatus reports whether tok's managed rule block is present in a shared rules file

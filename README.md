@@ -69,7 +69,7 @@ tok works in two modes:
 |---|---|
 | Claude Code | Automatic |
 | Antigravity | Automatic |
-| Cursor | Guided (optional enforced mode) |
+| Cursor | Automatic |
 | Windsurf | Guided (optional enforced mode) |
 | GitHub Copilot (VS Code) | Guided |
 | Gemini CLI | Guided |
