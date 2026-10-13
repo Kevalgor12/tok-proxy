@@ -78,8 +78,8 @@ func AppendErrorLog(scope string, err error) {
 	fmt.Fprintf(f, "[%s] [%s] %v\n", NowIso(), scope, err)
 }
 
-// NowIso returns the current UTC time as an ISO-8601 string with milliseconds, matching
-// JavaScript's Date.toISOString() so timestamps from the old Node build stay comparable.
+// NowIso returns the current UTC time as an ISO-8601 string with milliseconds, the format
+// used for every on-disk timestamp.
 func NowIso() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
 }

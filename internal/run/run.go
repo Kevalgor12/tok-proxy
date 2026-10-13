@@ -25,7 +25,7 @@ type Result struct {
 }
 
 // Run executes the command and captures stdout/stderr/exit code. On Windows it goes
-// through cmd.exe (matching the Node shell path); elsewhere it execs directly.
+// through cmd.exe; elsewhere it execs directly.
 func Run(cmd string, args []string) Result {
 	start := time.Now()
 	c := buildCmd(cmd, args)

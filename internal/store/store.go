@@ -22,7 +22,7 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-// On-disk field names are snake_case to stay byte-compatible with the Node build's files.
+// On-disk field names are snake_case to match the existing data files.
 
 type CommandRow struct {
 	Timestamp  string  `json:"timestamp"`

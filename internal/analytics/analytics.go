@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// orderedGroups is a map that remembers first-insertion order, so aggregations reproduce
-// the Node build's Map iteration order before an explicit sort is applied.
+// orderedGroups is a map that remembers first-insertion order, so aggregations stay
+// deterministic before an explicit sort is applied.
 type orderedGroups[V any] struct {
 	order []string
 	m     map[string]*V
@@ -95,14 +95,13 @@ func day10(ts string) string {
 	return ts
 }
 
-// jsNumber renders a float the way JavaScript's String(number) does for the CSV columns:
-// plain decimal, no trailing zeros, no exponent for the cost magnitudes tok deals with.
+// jsNumber formats a float for the CSV columns: plain decimal, no trailing zeros, and no
+// exponent for the cost magnitudes tok deals with.
 func jsNumber(f float64) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
-// jsonPretty marshals with a 2-space indent and no HTML escaping, matching
-// JSON.stringify(value, null, 2).
+// jsonPretty marshals with a 2-space indent and no HTML escaping.
 func jsonPretty(v any) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

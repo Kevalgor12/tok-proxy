@@ -149,8 +149,8 @@ func summarizeBody(body string, ultra bool) string {
 	return util.Truncate(filter.DeduplicateLines(clean), ternInt(ultra, 8, 40))
 }
 
-// jsonStringify mirrors JSON.stringify: no HTML escaping, optional 2-space indent,
-// and no trailing newline.
+// jsonStringify marshals with no HTML escaping, an optional 2-space indent, and no
+// trailing newline.
 func jsonStringify(v any, indent bool) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

@@ -13,7 +13,7 @@ import (
 )
 
 // FilterLevel controls how hard `cat` strips a source file. It lives here because config
-// carries the default; the filter package (ported later) reads these same values.
+// carries the default; the filter package reads these same values.
 type FilterLevel string
 
 const (

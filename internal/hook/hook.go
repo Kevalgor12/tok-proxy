@@ -1,6 +1,6 @@
-// Package hook implements the Node-free `tok hook claude` PreToolUse hook: Claude Code
-// pipes the tool-call JSON to stdin and reads the rewrite decision from stdout. Doing the
-// whole protocol inside tok (no shell script, no jq) is what lets tok ship as one binary.
+// Package hook implements the `tok hook claude` PreToolUse hook: Claude Code pipes the
+// tool-call JSON to stdin and reads the rewrite decision from stdout. Handling the whole
+// protocol inside tok (no shell script, no jq) lets tok ship as a single binary.
 package hook
 
 import (
@@ -141,7 +141,7 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 	return out, true
 }
 
-// marshalNoEscape matches JSON.stringify: no HTML escaping, no trailing newline.
+// marshalNoEscape produces JSON with no HTML escaping and no trailing newline.
 func marshalNoEscape(v any) (string, bool) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -199,8 +199,8 @@ func whichTokPath() string {
 
 var registeredCmdRe = regexp.MustCompile(`hook\s+claude|tok-rewrite\.sh`)
 
-// ReadRegisteredClaudeCommand returns the tok PreToolUse command in ~/.claude/settings.json
-// (both the command form and the legacy shell script), or "" if none.
+// ReadRegisteredClaudeCommand returns the registered tok PreToolUse command in
+// ~/.claude/settings.json (command form or tok-rewrite.sh), or "" if none.
 func ReadRegisteredClaudeCommand() string {
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -1,8 +1,8 @@
-// Package install wires tok into AI coding tools. Claude Code and Antigravity get a transparent
-// PreToolUse hook that rewrites the command in place (Antigravity via its PreToolUse "overwrite");
-// tools whose hooks can only allow/deny (Cursor, Windsurf) get a tok instruction rule by default
-// plus an optional --enforce deny-and-retry guard; tools with no usable hook (Copilot, Gemini,
-// Cline) get a tok rule written into the global-rules file they actually read.
+// Package install wires tok into AI coding tools. Claude Code, Cursor, and Antigravity get a
+// transparent PreToolUse hook that rewrites the command in place (Cursor through Claude Code hook
+// compatibility, Antigravity through its PreToolUse "overwrite"). Windsurf can only allow/deny, so
+// it gets a tok instruction rule by default plus an optional --enforce deny-and-retry guard;
+// Copilot, Gemini, and Cline get a tok rule in the global-rules file they read.
 package install
 
 import (
@@ -156,8 +156,7 @@ func installClaudeCode() []installResult {
 	}
 	settingsPath := filepath.Join(claudeDir, "settings.json")
 
-	// Remove the legacy script-based hooks from older tok versions - the hook is now the
-	// single self-contained `tok hook claude` command.
+	// Clear any script-based hook files; the hook is now a single `tok hook claude` command.
 	tryUnlink(filepath.Join(claudeDir, "hooks", "tok-rewrite.sh"))
 	tryUnlink(filepath.Join(claudeDir, "hooks", "tok-usage.sh"))
 
@@ -187,7 +186,7 @@ func mergeClaudeSettings(settingsPath, hookCommand string) string {
 	inner, status := upsertHookCommand(inner, hookCommand)
 	bashEntry["hooks"] = inner
 
-	// Strip any obsolete PostToolUse entry pointing at the old tok-usage.sh.
+	// Strip any PostToolUse entry pointing at tok-usage.sh.
 	if post, ok := hooks["PostToolUse"].([]any); ok {
 		for _, e := range post {
 			if em, ok := e.(map[string]any); ok {
@@ -203,8 +202,8 @@ func mergeClaudeSettings(settingsPath, hookCommand string) string {
 	return status
 }
 
-// upsertHookCommand registers the tok PreToolUse command, collapsing any prior tok entries
-// (command form or legacy tok-rewrite.sh) into a single current one.
+// upsertHookCommand registers the tok PreToolUse command, collapsing any existing tok entries
+// (command form or tok-rewrite.sh) into one.
 func upsertHookCommand(arr []any, hookCommand string) ([]any, string) {
 	isOurs := func(cmd string) bool {
 		return reTokRewriteSh.MatchString(cmd) || reHookClaude.MatchString(cmd) || reTokRewrite.MatchString(cmd)
@@ -225,7 +224,7 @@ func upsertHookCommand(arr []any, hookCommand string) ([]any, string) {
 		for i, e := range arr {
 			if i != firstIdx {
 				if m, ok := e.(map[string]any); ok && isOurs(str(m["command"])) {
-					continue // drop duplicate tok entries left by earlier installs
+					continue // drop duplicate tok entries
 				}
 			}
 			out = append(out, e)
@@ -259,7 +258,7 @@ func installCursor(enforce bool) installResult {
 	if !util.FileExists(cursorDir) {
 		return installResult{tool: "Cursor", status: "not-detected"}
 	}
-	// Clear the ancient, non-functional tok-rewrite.sh script + its legacy preToolUse entry.
+	// Clear any old tok-rewrite.sh script and its preToolUse entry.
 	tryUnlink(filepath.Join(cursorDir, "hooks", "tok-rewrite.sh"))
 	removeFromCursor(filepath.Join(cursorDir, "hooks.json"))
 
@@ -268,8 +267,8 @@ func installCursor(enforce bool) installResult {
 		registerCursorGuard(hooksPath, hook.ResolveTokInvocation()+" hook cursor")
 		return installResult{tool: "Cursor", status: "installed", detail: "v" + constants.Version + ", enforce guard", mode: "enforce"}
 	}
-	// Transparent (default): rely on the shared Claude-compat hook; clear the enforce guard and the
-	// now-redundant instruction rule from older tok versions.
+	// Transparent (default): rely on the shared Claude-compat hook; clear any enforce guard and
+	// stale instruction rule.
 	removeCursorGuard(hooksPath)
 	tryUnlink(filepath.Join(cursorDir, "rules", "tok.mdc"))
 	ensureClaudeHook()
@@ -356,7 +355,7 @@ func installGemini() installResult {
 	}
 	util.EnsureDir(geminiDir)
 
-	// Wipe the legacy fake BeforeTool hook we used to write.
+	// Remove any stale tok BeforeTool hook entry.
 	settingsPath := filepath.Join(geminiDir, "settings.json")
 	if existing, ok := util.ReadFileIfExists(settingsPath); ok {
 		var parsed map[string]any
@@ -520,7 +519,7 @@ func uninstallAll() string {
 	cursorRule := filepath.Join(home(), ".cursor", "rules", "tok.mdc")
 	add(cursorRule, tryUnlink(cursorRule))
 
-	// Antigravity: transparent PreToolUse hook (plus any legacy instruction rule from older tok).
+	// Antigravity: transparent PreToolUse hook, plus any older instruction rule.
 	antigravityRules := filepath.Join(home(), ".gemini", "AGENTS.md")
 	add(antigravityRules+" (tok rule)", removeRulesBlock(antigravityRules))
 	add(filepath.Join(home(), ".gemini", "config", "hooks.json")+" (hook)", removeAntigravityHook(filepath.Join(home(), ".gemini", "config", "hooks.json")))
@@ -780,7 +779,7 @@ func readJSONMap(p string) map[string]any {
 }
 
 // writeJSONMap writes a settings map as 2-space-indented JSON without HTML escaping, matching
-// the Node build's JSON.stringify(obj, null, 2).
+// how the AI tools format their own config files.
 func writeJSONMap(p string, v any) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

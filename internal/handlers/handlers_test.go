@@ -22,8 +22,8 @@ func TestFormatGitStatus(t *testing.T) {
 			t.Errorf("porcelain %q missing %q", porc, want)
 		}
 	}
-	// Mixed porcelain: modified + deleted + untracked together (`git status --short`). This
-	// previously reported only "1 untracked" and hid the changed files.
+	// Mixed porcelain (`git status --short`): modified, deleted, and untracked lines must all
+	// be counted, not just untracked.
 	mixed := formatGitStatus(" M a.go\n?? new.txt\n D old.go\n", false)
 	for _, want := range []string{"1 modified", "1 deleted", "1 untracked"} {
 		if !strings.Contains(mixed, want) {

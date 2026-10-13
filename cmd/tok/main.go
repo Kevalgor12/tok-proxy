@@ -1,6 +1,6 @@
 // Command tok is a CLI proxy that runs a developer command, compresses its output, and
-// records the token savings locally. It also serves the Node-free PreToolUse hook that AI
-// coding tools fire to rewrite Bash commands through tok automatically.
+// records the token savings locally. It also serves the PreToolUse hook that AI coding
+// tools fire to rewrite Bash commands through tok automatically.
 package main
 
 import (
@@ -132,7 +132,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Hot path: the Node-free PreToolUse hook Claude Code fires on every Bash tool call.
+	// Hot path: the PreToolUse hook Claude Code fires on every Bash tool call.
 	// Read the tool-call JSON on stdin, print the rewrite decision - no config, no DB.
 	if rest[0] == "hook" {
 		agent := ""
