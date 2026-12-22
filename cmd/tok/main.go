@@ -234,19 +234,18 @@ func main() {
 		effective = cache.Consult(db, cfg, handler.CmdType, cmdArgs, cwd, filtered, handler.Exit).Output
 	}
 
+	final := run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
+	printLine(final)
+
+	// Savings are the raw bytes minus everything tok printed, the tee pointer included. They
+	// are negative when tok made the output longer, and are recorded that way.
 	inBytes := len(handler.Raw)
-	outBytes := len(effective)
+	outBytes := len(final)
 	saved := inBytes - outBytes
-	if saved < 0 {
-		saved = 0
-	}
 	pct := 0.0
 	if inBytes > 0 {
 		pct = float64(saved) / float64(inBytes) * 100
 	}
-
-	final := run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
-	printLine(final)
 
 	if flags.verbose >= 1 {
 		fmt.Fprintf(os.Stderr, "\n[tok] %s | %.0f%% saved (%d → %d bytes) in %dms\n", handler.CmdType, pct, inBytes, outBytes, handler.ExecMs)

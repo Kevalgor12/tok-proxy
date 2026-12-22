@@ -59,7 +59,7 @@ func econGetStats(s *store.Store, sinceDays int) periodStats {
 		if !util.WithinDays(r.Timestamp, sinceDays) {
 			continue
 		}
-		p.saved += r.SavedBytes
+		p.saved += r.Net()
 	}
 	return p
 }
@@ -238,7 +238,7 @@ func econPeriodView(s *store.Store, cfg config.Config, period string) string {
 		g.cost += r.CostUSD
 	}
 	for _, r := range s.ReadCommands() {
-		buckets.get(periodKey(r.Timestamp, period)).saved += r.SavedBytes
+		buckets.get(periodKey(r.Timestamp, period)).saved += r.Net()
 	}
 	entries := buckets.entries()
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].key > entries[j].key })
@@ -291,7 +291,7 @@ func econExportJSON(s *store.Store, cfg config.Config) string {
 func econExportCSV(s *store.Store) string {
 	cmdsByDay := newGroups[int]()
 	for _, c := range s.ReadCommands() {
-		*cmdsByDay.get(util.IsoDay(c.Timestamp)) += c.SavedBytes
+		*cmdsByDay.get(util.IsoDay(c.Timestamp)) += c.Net()
 	}
 	savedForDay := func(day string) int {
 		if v, ok := cmdsByDay.m[day]; ok {

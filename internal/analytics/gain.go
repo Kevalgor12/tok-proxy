@@ -50,7 +50,7 @@ func gainAggregate(cmds []store.CommandRow, days int) dayBucket {
 		}
 		b.inBytes += r.InputBytes
 		b.outBytes += r.OutBytes
-		b.saved += r.SavedBytes
+		b.saved += r.Net()
 		b.count++
 	}
 	return b
@@ -59,6 +59,10 @@ func gainAggregate(cmds []store.CommandRow, days int) dayBucket {
 func gainTokRow(b dayBucket, cfg config.Config) string {
 	inT := util.BytesToTokens(b.inBytes)
 	outT := util.BytesToTokens(b.outBytes)
+	if b.saved < 0 {
+		return fmt.Sprintf("%s → %s tokens   net: tok added ~%s tokens",
+			util.FormatNumber(inT), util.FormatNumber(outT), util.FormatNumber(util.BytesToTokens(-b.saved)))
+	}
 	savedT := util.BytesToTokens(b.saved)
 	pct := 0.0
 	if b.inBytes > 0 {
@@ -82,10 +86,7 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 		"Top commands today:",
 	}
 
-	type todayGroup struct {
-		runs   int
-		sumPct float64
-	}
+	type todayGroup struct{ runs, in, out int }
 	groups := newGroups[todayGroup]()
 	for _, r := range cmds {
 		if !util.WithinDays(r.Timestamp, 1) {
@@ -93,7 +94,8 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 		}
 		g := groups.get(r.CmdType)
 		g.runs++
-		g.sumPct += r.SavingsPct
+		g.in += r.InputBytes
+		g.out += r.OutBytes
 	}
 	type topRow struct {
 		cmdType string
@@ -102,11 +104,11 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 	}
 	var topCmds []topRow
 	for _, e := range groups.entries() {
-		avg := 0.0
-		if e.val.runs > 0 {
-			avg = e.val.sumPct / float64(e.val.runs)
+		pct := 0.0
+		if e.val.in > 0 {
+			pct = float64(e.val.in-e.val.out) / float64(e.val.in) * 100
 		}
-		topCmds = append(topCmds, topRow{e.key, e.val.runs, avg})
+		topCmds = append(topCmds, topRow{e.key, e.val.runs, pct})
 	}
 	sort.SliceStable(topCmds, func(i, j int) bool { return topCmds[i].runs > topCmds[j].runs })
 	topCmds = head(topCmds, 8)
@@ -119,10 +121,15 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 		}
 	}
 
-	unopt := newGroups[int]()
+	// Command types that saved under 1% this week. Runs with no output are left out: there
+	// was nothing to save.
+	unopt := newGroups[todayGroup]()
 	for _, r := range cmds {
-		if r.SavingsPct < 1 && util.WithinDays(r.Timestamp, 7) {
-			*unopt.get(r.CmdType) += 1
+		if r.InputBytes > 0 && util.WithinDays(r.Timestamp, 7) {
+			g := unopt.get(r.CmdType)
+			g.runs++
+			g.in += r.InputBytes
+			g.out += r.OutBytes
 		}
 	}
 	type unoptRow struct {
@@ -131,7 +138,9 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 	}
 	var unoptRows []unoptRow
 	for _, e := range unopt.entries() {
-		unoptRows = append(unoptRows, unoptRow{e.key, *e.val})
+		if float64(e.val.in-e.val.out) < 0.01*float64(e.val.in) {
+			unoptRows = append(unoptRows, unoptRow{e.key, e.val.runs})
+		}
 	}
 	sort.SliceStable(unoptRows, func(i, j int) bool { return unoptRows[i].runs > unoptRows[j].runs })
 	unoptRows = head(unoptRows, 5)
@@ -142,7 +151,7 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 		}
 		lines = append(lines,
 			"",
-			"Not yet optimized (0% savings):",
+			"Little or no savings (last 7 days):",
 			"  "+strings.Join(compact, "  "),
 			"  → Run: tok discover for optimization suggestions")
 	}
@@ -155,7 +164,7 @@ func gainGraphView(s *store.Store) string {
 		if !util.WithinDays(r.Timestamp, 30) {
 			continue
 		}
-		*byDay.get(day10(r.Timestamp)) += r.SavedBytes
+		*byDay.get(day10(r.Timestamp)) += r.Net()
 	}
 	type row struct {
 		day string
@@ -197,7 +206,7 @@ func gainHistoryView(s *store.Store) string {
 			util.Pad(r.CmdType, 14, false),
 			util.Pad(util.FormatNumber(r.InputBytes), 8, true),
 			util.Pad(util.FormatNumber(r.OutBytes), 8, true),
-			util.Pad(util.Percent(r.SavingsPct, 0), 5, true)))
+			util.Pad(util.Percent(r.NetPct(), 0), 5, true)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -213,7 +222,7 @@ func gainDailyView(s *store.Store) string {
 		x.runs++
 		x.inB += r.InputBytes
 		x.outB += r.OutBytes
-		x.sB += r.SavedBytes
+		x.sB += r.Net()
 	}
 	type row struct {
 		day                 string

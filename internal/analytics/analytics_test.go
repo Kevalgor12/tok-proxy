@@ -65,3 +65,36 @@ func TestReportsSmoke(t *testing.T) {
 		t.Errorf("discover = %q", d)
 	}
 }
+
+// Rows written before net accounting clamped saved_bytes at zero when tok's output came out
+// longer. Reports must total the byte counts so those runs count against the savings.
+func TestGainUsesNetSavings(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	s := store.Open()
+	now := util.NowIso()
+	s.AppendCommand(store.CommandRow{Timestamp: now, CmdType: "git status", InputBytes: 4000, OutBytes: 400, SavedBytes: 3600, SavingsPct: 90})
+	s.AppendCommand(store.CommandRow{Timestamp: now, CmdType: "ls", InputBytes: 400, OutBytes: 2000, SavedBytes: 0, SavingsPct: 0})
+	cfg := config.Defaults()
+
+	got := RunGain(s, cfg, GainArgs{})
+	if !strings.Contains(got, "saved 45%") {
+		t.Errorf("gain should report net 45%% (2000 of 4400 bytes):\n%s", got)
+	}
+	if !strings.Contains(got, "Little or no savings") || !strings.Contains(got, "ls (×1)") {
+		t.Errorf("ls made output bigger and should be flagged:\n%s", got)
+	}
+
+	s.AppendCommand(store.CommandRow{Timestamp: now, CmdType: "ls", InputBytes: 100, OutBytes: 4000})
+	if got := RunGain(s, cfg, GainArgs{}); !strings.Contains(got, "net: tok added ~") {
+		t.Errorf("a negative total should say tok added tokens:\n%s", got)
+	}
+	if g := RunGain(s, cfg, GainArgs{Graph: true}); g == "" {
+		t.Error("graph view with a negative day should still render")
+	}
+	if r := (store.CommandRow{InputBytes: 100, OutBytes: 150}); r.Net() != -50 || r.NetPct() != -50 {
+		t.Errorf("Net = %d, NetPct = %v", r.Net(), r.NetPct())
+	}
+	if r := (store.CommandRow{OutBytes: 2}); r.NetPct() != 0 {
+		t.Errorf("NetPct with no input = %v, want 0", r.NetPct())
+	}
+}

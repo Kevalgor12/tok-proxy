@@ -58,10 +58,10 @@ func RunSession(s *store.Store) string {
 		total := len(sess.rows)
 		proxied, saved := 0, 0
 		for _, r := range sess.rows {
-			if r.SavingsPct > 0 {
+			if r.NetPct() > 0 {
 				proxied++
 			}
-			saved += r.SavedBytes
+			saved += r.Net()
 		}
 		pct := 0.0
 		if total > 0 {
@@ -74,7 +74,7 @@ func RunSession(s *store.Store) string {
 	// Unproxied commands this week.
 	unprox := newGroups[int]()
 	for _, r := range sorted {
-		if r.SavingsPct == 0 && util.WithinDays(r.Timestamp, 7) {
+		if r.InputBytes > 0 && r.NetPct() <= 0 && util.WithinDays(r.Timestamp, 7) {
 			*unprox.get(r.CmdType) += 1
 		}
 	}

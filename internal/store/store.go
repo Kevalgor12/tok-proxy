@@ -34,6 +34,19 @@ type CommandRow struct {
 	ExecMs     int     `json:"exec_ms"`
 }
 
+// Net is what tok actually saved on a run: bytes in minus bytes printed. It goes negative
+// when tok's output came out longer than the command's own. Older rows clamped that case to
+// zero in saved_bytes, so reports total Net instead of SavedBytes.
+func (r CommandRow) Net() int { return r.InputBytes - r.OutBytes }
+
+// NetPct is Net as a percentage of the input, or 0 when the command printed nothing.
+func (r CommandRow) NetPct() float64 {
+	if r.InputBytes <= 0 {
+		return 0
+	}
+	return float64(r.Net()) / float64(r.InputBytes) * 100
+}
+
 type AIUsageRecord struct {
 	Timestamp        string  `json:"timestamp"`
 	SessionID        string  `json:"session_id"`
@@ -93,12 +106,14 @@ func newStore(dir string) *Store {
 
 var cached *Store
 
-// Open returns the process-wide store, stamping version + install time on first use.
+// Open returns the process-wide store, stamping version + install time on first use. It
+// opens a fresh store if the data directory changed (TOK_HOME switched, as in tests).
 func Open() *Store {
-	if cached != nil {
+	dir := util.DataDir()
+	if cached != nil && cached.Dir == dir {
 		return cached
 	}
-	s := newStore(util.DataDir())
+	s := newStore(dir)
 	s.SetMeta("tok_version", constants.Version)
 	if _, ok := s.GetMeta("install_at"); !ok {
 		s.SetMeta("install_at", util.NowIso())

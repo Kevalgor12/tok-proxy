@@ -80,7 +80,7 @@ func maxInt(vals []int) int {
 
 // bar renders a horizontal bar of block glyphs, scaled so max maps to width columns.
 func bar(value, max, width int) string {
-	if max <= 0 {
+	if max <= 0 || value <= 0 {
 		return ""
 	}
 	n := int(math.Round(float64(value) / float64(max) * float64(width)))

@@ -54,7 +54,7 @@ func RunDiscover(s *store.Store, cfg config.Config) string {
 	}
 	grouped := newGroups[agg]()
 	for _, r := range s.ReadCommands() {
-		if !util.WithinDays(r.Timestamp, 7) || r.SavingsPct != 0 {
+		if !util.WithinDays(r.Timestamp, 7) || r.NetPct() > 0 {
 			continue
 		}
 		g := grouped.get(r.CmdType)
