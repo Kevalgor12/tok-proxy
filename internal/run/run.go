@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
@@ -27,6 +29,10 @@ type Result struct {
 	ExecMs   int
 }
 
+// Interrupted reports whether a command was stopped by Ctrl+C or a termination signal, such
+// as the one `timeout` sends. The output captured up to then is still returned.
+var Interrupted bool
+
 // Run executes the command and captures stdout/stderr/exit code.
 func Run(cmd string, args []string) Result {
 	start := time.Now()
@@ -34,7 +40,10 @@ func Run(cmd string, args []string) Result {
 	var stdout, stderr strings.Builder
 	c.Stdout = &stdout
 	c.Stderr = &stderr
-	err := c.Run()
+	// A background process the command left running can hold its output open long after it
+	// exits; stop waiting for that output shortly after the command itself is done.
+	c.WaitDelay = 2 * time.Second
+	err := runInterruptible(c)
 	execMs := int(time.Since(start).Milliseconds())
 
 	exitCode := 0
@@ -42,6 +51,8 @@ func Run(cmd string, args []string) Result {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			exitCode = ee.ExitCode()
+		} else if errors.Is(err, exec.ErrWaitDelay) && c.ProcessState != nil {
+			exitCode = c.ProcessState.ExitCode()
 		} else {
 			// spawn error (command not found, etc.)
 			util.AppendErrorLog("runner.spawn", err)
@@ -52,6 +63,38 @@ func Run(cmd string, args []string) Result {
 		}
 	}
 	return Result{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs}
+}
+
+// runInterruptible runs c, and when tok is told to stop it keeps waiting for the command so
+// the output so far is not lost. The command normally gets the same signal from the terminal
+// or from `timeout`; if it is still running half a second later the signal is passed on, and
+// a second signal kills it.
+func runInterruptible(c *exec.Cmd) error {
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	var forward <-chan time.Time
+	var got os.Signal
+	for {
+		select {
+		case err := <-done:
+			return err
+		case s := <-sigs:
+			if got != nil {
+				_ = c.Process.Kill()
+				continue
+			}
+			Interrupted, got = true, s
+			forward = time.After(500 * time.Millisecond)
+		case <-forward:
+			_ = c.Process.Signal(got)
+		}
+	}
 }
 
 func teeDir() string { return filepath.Join(util.DataDir(), "tee") }

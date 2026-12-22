@@ -226,6 +226,14 @@ func main() {
 	}
 
 	filtered := neverBigger(handler.Filtered, handler.Raw)
+	if run.Interrupted {
+		// The handler's summary would describe a run that never finished; show what the
+		// command printed before it was stopped instead.
+		filtered = strings.TrimSpace(util.FocusLines(util.StripAnsi(handler.Raw), 200)) + "\n[interrupted]"
+		if handler.Exit <= 0 {
+			handler.Exit = 130
+		}
+	}
 
 	// Output cache: swap an identical idempotent repeat for a compact marker.
 	effective := filtered
