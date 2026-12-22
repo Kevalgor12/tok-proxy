@@ -36,11 +36,15 @@ type globalFlags struct {
 	showVersion bool
 }
 
+// parseGlobalFlags reads tok's own flags from the front of argv and stops at the command name,
+// so everything after it reaches the real command untouched: `tok grep -v x` keeps grep's -v,
+// `tok docker build --no-cache .` keeps docker's --no-cache. A bare "--" also ends tok's flags.
 func parseGlobalFlags(argv []string) (globalFlags, []string) {
 	var f globalFlags
-	var rest []string
-	for _, arg := range argv {
-		switch arg {
+	i := 0
+flags:
+	for ; i < len(argv); i++ {
+		switch argv[i] {
 		case "-u", "--ultra-compact":
 			f.ultra = true
 		case "-v":
@@ -57,10 +61,14 @@ func parseGlobalFlags(argv []string) (globalFlags, []string) {
 			f.showVersion = true
 		case "--help", "-h":
 			f.showHelp = true
+		case "--":
+			i++
+			break flags
 		default:
-			rest = append(rest, arg)
+			break flags
 		}
 	}
+	rest := append([]string(nil), argv[i:]...)
 	if os.Getenv("TOK_ULTRA_COMPACT") == "1" {
 		f.ultra = true
 	}
@@ -520,7 +528,7 @@ func helpText() string {
 USAGE
   tok <command> [args...]
 
-GLOBAL FLAGS
+GLOBAL FLAGS (put them before the command; flags after it go to the command)
   -u, --ultra-compact     Maximum compression (icons + single-line)
   -v, -vv, -vvv           Verbose output (filter info, raw, debug)
   --no-track              Skip the local savings write for this invocation

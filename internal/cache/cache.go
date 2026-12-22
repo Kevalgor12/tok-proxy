@@ -109,7 +109,7 @@ func unchangedMarker(cmdType string, existing store.CacheRow, filteredBytes int)
 	if times > 1 {
 		repeat = fmt.Sprintf(" %d×", times)
 	}
-	return fmt.Sprintf("◇ unchanged%s (%s, %s) - ~%d tok saved; already in context. --no-cache to force.",
+	return fmt.Sprintf("◇ unchanged%s (%s, %s) - ~%d tok saved; already in context. Prefix with `tok --no-cache` to see it again.",
 		repeat, cmdType, util.RelativeTime(existing.LastSeen), util.BytesToTokens(filteredBytes))
 }
 

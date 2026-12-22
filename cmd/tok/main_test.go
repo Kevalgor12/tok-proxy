@@ -6,15 +6,42 @@ import (
 )
 
 func TestParseGlobalFlags(t *testing.T) {
-	f, rest := parseGlobalFlags([]string{"-u", "git", "status", "--no-cache"})
+	f, rest := parseGlobalFlags([]string{"-u", "--no-cache", "git", "status"})
 	if !f.ultra || !f.noCache {
 		t.Errorf("flags = %+v", f)
 	}
-	if len(rest) != 2 || rest[0] != "git" || rest[1] != "status" {
+	if strings.Join(rest, " ") != "git status" {
 		t.Errorf("rest = %v", rest)
 	}
 	if f2, _ := parseGlobalFlags([]string{"-vv"}); f2.verbose != 2 {
 		t.Errorf("verbose = %d", f2.verbose)
+	}
+
+	// Flags after the command name belong to the real command, never to tok.
+	cases := map[string]string{
+		"grep -v import main.go":     "grep -v import main.go",
+		"ls -l -h":                   "ls -l -h",
+		"git --version":              "git --version",
+		"docker build --no-cache .":  "docker build --no-cache .",
+		"npm test -- -u":             "npm test -- -u",
+		"-- -weird-cmd --no-track":   "-weird-cmd --no-track",
+		"-v --no-track git log -v":   "git log -v",
+		"--help-not-a-flag whatever": "--help-not-a-flag whatever",
+	}
+	for in, want := range cases {
+		f, rest := parseGlobalFlags(strings.Fields(in))
+		if got := strings.Join(rest, " "); got != want {
+			t.Errorf("parseGlobalFlags(%q) rest = %q, want %q", in, got, want)
+		}
+		if in == "grep -v import main.go" && (f.verbose != 0 || f.showHelp) {
+			t.Errorf("grep's -v was taken as a tok flag: %+v", f)
+		}
+		if in == "ls -l -h" && f.showHelp {
+			t.Error("ls's -h was taken as tok --help")
+		}
+		if in == "docker build --no-cache ." && f.noCache {
+			t.Error("docker's --no-cache was taken as a tok flag")
+		}
 	}
 }
 
