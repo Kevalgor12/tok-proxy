@@ -225,11 +225,13 @@ func main() {
 		os.Exit(plainExit)
 	}
 
+	filtered := neverBigger(handler.Filtered, handler.Raw)
+
 	// Output cache: swap an identical idempotent repeat for a compact marker.
-	effective := handler.Filtered
+	effective := filtered
 	if !flags.noCache && !config.ShouldSkipCache() {
 		cwd, _ := os.Getwd()
-		effective = cache.Consult(db, cfg, handler.CmdType, cmdArgs, cwd, handler.Filtered, handler.Exit).Output
+		effective = cache.Consult(db, cfg, handler.CmdType, cmdArgs, cwd, filtered, handler.Exit).Output
 	}
 
 	inBytes := len(handler.Raw)
@@ -293,8 +295,10 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		return h(handlers.HandleTestRunner(command, cmdArgs, u))
 	case "eslint", "biome", "prettier":
 		return h(handlers.HandleLint(command, cmdArgs, u))
-	case "ls", "dir":
+	case "ls":
 		return h(handlers.HandleLs(cmdArgs, u, cfg))
+	case "tree":
+		return h(handlers.HandleTree(cmdArgs, u, cfg))
 	case "cat", "read":
 		return h(handlers.HandleCat(cmdArgs, u, cfg))
 	case "smart":
@@ -509,6 +513,15 @@ func kwargFloat(args []string, name string) float64 {
 	return 0
 }
 
+// neverBigger returns the raw output whenever the compressed form came out longer: a summary
+// that costs more tokens than what the command printed defeats the purpose.
+func neverBigger(filtered, raw string) string {
+	if raw != "" && len(filtered) > len(raw) {
+		return raw
+	}
+	return filtered
+}
+
 func rawOf(r run.Result) string {
 	if r.Stderr != "" {
 		return r.Stdout + "\n" + r.Stderr
@@ -560,6 +573,7 @@ PROXY COMMANDS
   curl | wget             HTTP fetch (large bodies compressed)
   env                     Variable names only (values redacted)
   ls | cat | grep | find | diff | json | smart  File commands
+  tree [dir]              Compact project overview (noise folders skipped)
   err <cmd> [args]        Run command, return stderr only
   proxy <cmd> [args]      Run raw, no filter, track only
   summary <cmd> [args]    Run command, generic summary

@@ -78,3 +78,15 @@ func TestHelpText(t *testing.T) {
 		}
 	}
 }
+
+func TestNeverBigger(t *testing.T) {
+	if got := neverBigger("a long expanded summary", "short"); got != "short" {
+		t.Errorf("bigger summary should fall back to raw, got %q", got)
+	}
+	if got := neverBigger("3 files", "a much longer raw output here"); got != "3 files" {
+		t.Errorf("smaller summary should stay, got %q", got)
+	}
+	if got := neverBigger("ok", ""); got != "ok" {
+		t.Errorf("empty raw keeps the status word, got %q", got)
+	}
+}

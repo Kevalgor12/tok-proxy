@@ -53,7 +53,8 @@ type GrepFilter struct {
 }
 
 type LsFilter struct {
-	MaxDepth int `json:"maxDepth"`
+	MaxDepth   int `json:"maxDepth"`   // tok tree depth
+	MaxEntries int `json:"maxEntries"` // entries listed per directory before summarizing the rest
 }
 
 type FiltersConfig struct {
@@ -97,7 +98,7 @@ func Defaults() Config {
 			Git:            GitFilter{DiffMaxLines: 100},
 			Cat:            CatFilter{MaxLines: 200, DefaultLevel: FilterMinimal},
 			Grep:           GrepFilter{MaxMatches: 100},
-			Ls:             LsFilter{MaxDepth: 4},
+			Ls:             LsFilter{MaxDepth: 4, MaxEntries: 60},
 		},
 		Cache: CacheConfig{
 			Enabled:        true,
