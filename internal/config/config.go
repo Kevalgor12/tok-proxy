@@ -29,9 +29,14 @@ type ModelPricing struct {
 	CacheReadPer1k  float64 `json:"cacheReadPer1k"`
 }
 
+// TeeConfig controls when tok saves a command's full output under ~/.tok/tee and points the
+// caller at it. Mode covers failing commands ("failures" saves a failing command's output when
+// tok shortened it, "always" also saves every shortened success, "never" turns tee off);
+// Truncated additionally saves successful outputs that tok had to cut.
 type TeeConfig struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode"` // failures | always | never
+	Enabled   bool   `json:"enabled"`
+	Mode      string `json:"mode"` // failures | always | never
+	Truncated bool   `json:"truncated"`
 }
 
 type GitFilter struct {
@@ -86,7 +91,7 @@ func Defaults() Config {
 	return Config{
 		Version:         constants.Version,
 		TokenPricePer1k: 0.015,
-		Tee:             TeeConfig{Enabled: true, Mode: "failures"},
+		Tee:             TeeConfig{Enabled: true, Mode: "failures", Truncated: true},
 		Filters: FiltersConfig{
 			MaxOutputLines: 150,
 			Git:            GitFilter{DiffMaxLines: 100},

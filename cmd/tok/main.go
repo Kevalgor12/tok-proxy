@@ -127,8 +127,6 @@ func hasFlag(args []string, name string) bool {
 }
 
 func main() {
-	run.CleanOldTeeFiles()
-
 	flags, rest := parseGlobalFlags(os.Args[1:])
 
 	if flags.showVersion {
@@ -196,6 +194,7 @@ func main() {
 		}
 	}
 
+	run.CleanOldTeeFiles()
 	cfg := config.Load()
 	if cfg.Filters.UltraCompact {
 		flags.ultra = true
@@ -244,7 +243,7 @@ func main() {
 		pct = float64(saved) / float64(inBytes) * 100
 	}
 
-	final := run.MaybeTee(handler.CmdType, handler.Exit, effective, handler.Raw)
+	final := run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
 	printLine(final)
 
 	if flags.verbose >= 1 {
@@ -398,6 +397,14 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		return p(analytics.RunDiscover(db, cfg), 0)
 	case "cache":
 		return p(cache.RunCache(db, cfg, hasFlag(cmdArgs, "clear"), hasFlag(cmdArgs, "list")), 0)
+	case "show":
+		n := 1
+		if len(cmdArgs) > 0 {
+			if v, err := strconv.Atoi(cmdArgs[0]); err == nil {
+				n = v
+			}
+		}
+		return p(run.ShowTee(n, hasFlag(cmdArgs, "list")))
 
 	case "usage":
 		return dispatchUsage(db, cfg, cmdArgs)
@@ -562,6 +569,7 @@ ANALYTICS COMMANDS
   stats [--model NAME] [--daily|--weekly|--monthly|--graph] [--export json|csv]
   econ [--daily|--weekly|--monthly] [--export json|csv]
   cache [--list|--clear]  Output-cache stats (unchanged-detection)
+  show [n] [--list]       Print a full output tok saved when it shortened a result
   session                 Session adoption %
   discover                Find unoptimized commands
   doctor                  Full self-diagnosis (env, PATH, hooks, DB, live probe)

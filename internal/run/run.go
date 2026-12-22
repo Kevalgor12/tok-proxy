@@ -1,5 +1,6 @@
 // Package run executes the real shell command behind a tok proxy call and captures its
-// output, plus the tee (save full output of short failures) and hook-version check.
+// output, plus the tee (save the full output when tok had to drop part of it) and the
+// hook-version check.
 package run
 
 import (
@@ -9,9 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/constants"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
@@ -24,8 +27,7 @@ type Result struct {
 	ExecMs   int
 }
 
-// Run executes the command and captures stdout/stderr/exit code. On Windows it goes
-// through cmd.exe; elsewhere it execs directly.
+// Run executes the command and captures stdout/stderr/exit code.
 func Run(cmd string, args []string) Result {
 	start := time.Now()
 	c := buildCmd(cmd, args)
@@ -44,6 +46,9 @@ func Run(cmd string, args []string) Result {
 			// spawn error (command not found, etc.)
 			util.AppendErrorLog("runner.spawn", err)
 			exitCode = 1
+			if stderr.Len() == 0 {
+				stderr.WriteString(err.Error())
+			}
 		}
 	}
 	return Result{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs}
@@ -53,36 +58,94 @@ func teeDir() string { return filepath.Join(util.DataDir(), "tee") }
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// MaybeTee saves the full output to ~/.tok/tee when a command fails but its filtered
-// output is too short to debug from, and points the caller at the file.
-func MaybeTee(cmdType string, exitCode int, filteredOutput, rawCombined string) string {
-	if exitCode == 0 || len(filteredOutput) >= 500 {
-		return filteredOutput
+const (
+	teeMinDropped = 200 // below this, the pointer would cost about as much as it saves
+	teeKeepFiles  = 50
+	teeMaxAge     = 24 * time.Hour
+)
+
+// MaybeTee saves the full output to ~/.tok/tee when tok dropped part of it and the caller may
+// need the rest, and appends a pointer to the saved file. It saves when a failing command's
+// output was shortened, when a successful output was cut (tee.truncated), or always (tee.mode
+// "always"). Small trims are never saved: the pointer would cost as much as it saves.
+func MaybeTee(cfg config.TeeConfig, cmdType string, exitCode int, shown, raw string) string {
+	if !cfg.Enabled || cfg.Mode == "never" || len(raw)-len(shown) < teeMinDropped {
+		return shown
+	}
+	save := cfg.Mode == "always" || exitCode != 0 || (cfg.Truncated && util.WasTruncated(shown))
+	if !save {
+		return shown
 	}
 	util.EnsureDir(teeDir())
-	name := fmt.Sprintf("%d_%s.log", time.Now().Unix(), unsafeName.ReplaceAllString(cmdType, "-"))
+	name := fmt.Sprintf("%d_%s.log", time.Now().UnixNano(), unsafeName.ReplaceAllString(cmdType, "-"))
 	teePath := filepath.Join(teeDir(), name)
-	if err := os.WriteFile(teePath, []byte(rawCombined), 0o644); err != nil {
+	if err := os.WriteFile(teePath, []byte(raw), 0o644); err != nil {
 		util.AppendErrorLog("maybeTee", err)
-		return filteredOutput
+		return shown
 	}
-	return fmt.Sprintf("%s\n[Full output: %s]", filteredOutput, teePath)
+	return fmt.Sprintf("%s\n[Full output: %s]", strings.TrimRight(shown, "\n"), teePath)
 }
 
-// CleanOldTeeFiles removes tee logs older than a day.
-func CleanOldTeeFiles() {
+type teeFile struct {
+	path string
+	mod  time.Time
+}
+
+// teeFiles lists the saved outputs, newest first.
+func teeFiles() []teeFile {
 	entries, err := os.ReadDir(teeDir())
 	if err != nil {
-		return
+		return nil
 	}
-	cutoff := time.Now().Add(-24 * time.Hour)
+	var files []teeFile
 	for _, e := range entries {
 		info, err := e.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		_ = os.Remove(filepath.Join(teeDir(), e.Name()))
+		files = append(files, teeFile{filepath.Join(teeDir(), e.Name()), info.ModTime()})
 	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	return files
+}
+
+// CleanOldTeeFiles removes saved outputs older than a day and keeps at most the newest 50.
+func CleanOldTeeFiles() {
+	cutoff := time.Now().Add(-teeMaxAge)
+	for i, f := range teeFiles() {
+		if i >= teeKeepFiles || f.mod.Before(cutoff) {
+			_ = os.Remove(f.path)
+		}
+	}
+}
+
+// ShowTee backs `tok show`: the full text of the nth most recent saved output (1 = latest),
+// or a listing of what is saved.
+func ShowTee(n int, list bool) (string, int) {
+	files := teeFiles()
+	if len(files) == 0 {
+		return "No saved outputs. tok saves the full output when it has to shorten a failing or long result.", 0
+	}
+	if list {
+		lines := []string{"Saved full outputs (newest first):"}
+		for i, f := range files {
+			name := filepath.Base(f.path)
+			if j := strings.IndexByte(name, '_'); j >= 0 {
+				name = name[j+1:]
+			}
+			lines = append(lines, fmt.Sprintf("  %2d  %s  %s", i+1, util.Pad(strings.TrimSuffix(name, ".log"), 24, false), util.RelativeTime(f.mod.UTC().Format(time.RFC3339))))
+		}
+		lines = append(lines, "", "Print one: tok show <n>")
+		return strings.Join(lines, "\n"), 0
+	}
+	if n < 1 || n > len(files) {
+		return fmt.Sprintf("No saved output #%d (have %d). List them: tok show --list", n, len(files)), 1
+	}
+	b, err := os.ReadFile(files[n-1].path)
+	if err != nil {
+		return "cannot read " + files[n-1].path, 1
+	}
+	return string(b), 0
 }
 
 // CheckHookVersion warns once a day if the installed hooks predate this build.
