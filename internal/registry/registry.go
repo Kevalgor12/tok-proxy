@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// Outcome.Kind is one of: "allow" (rewrite + auto-approve), "ask" (rewrite, keep prompt),
-// "deny" (hand off to the tool's native deny), or "none" (pass through unchanged).
+// Outcome.Kind is one of: "allow" (rewrite; the hook decides whether it may also approve the
+// command), "ask" (rewrite, never approve), "deny" (hand off to the tool's native deny), or
+// "none" (pass through unchanged).
 type Outcome struct {
 	Kind      string
 	Rewritten string

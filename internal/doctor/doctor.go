@@ -227,6 +227,12 @@ func checkClaudeHook() []check {
 		} else {
 			out = append(out, check{"fail", "Claude Code hook logic", "hook did not produce a valid rewrite: " + reason, "tok hook-test  for details"})
 		}
+		if dir, err := os.Getwd(); err == nil {
+			if err := hook.RulesError(dir); err != nil {
+				out = append(out, check{"fail", "Permission rules",
+					"unknown, so tok leaves every command here alone: " + err.Error(), "correct those settings, or ask your administrator"})
+			}
+		}
 	}
 	return out
 }

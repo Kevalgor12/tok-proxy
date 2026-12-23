@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+// The hook reads Claude Code's settings, so tests point it at empty folders.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "tok-hook")
+	if err != nil {
+		panic(err)
+	}
+	managedDir = filepath.Join(dir, "managed")
+	systemPolicies = func() ([]settings, error) { return nil, nil }
+	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+	os.Setenv("CLAUDE_PROJECT_DIR", "")
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func TestBuildClaudeHookOutputRewrites(t *testing.T) {
 	out, ok := BuildClaudeHookOutput(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`)
 	if !ok {
@@ -14,9 +29,6 @@ func TestBuildClaudeHookOutputRewrites(t *testing.T) {
 	}
 	if !strings.Contains(out, `"command":"tok git status"`) {
 		t.Errorf("missing rewritten command:\n%s", out)
-	}
-	if !strings.Contains(out, `"permissionDecision":"allow"`) {
-		t.Errorf("missing allow decision:\n%s", out)
 	}
 }
 

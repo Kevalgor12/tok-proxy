@@ -1,18 +1,40 @@
 package hook
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
 func TestBuildAntigravityHookOutput(t *testing.T) {
-	// Recognized command -> transparent rewrite via allow + overwrite (no deny/bounce).
-	out := BuildAntigravityHookOutput(`{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}`)
-	if !strings.Contains(out, `"decision":"allow"`) || !strings.Contains(out, `"overwrite"`) || !strings.Contains(out, `"CommandLine":"tok git status"`) {
-		t.Errorf("git status = %q", out)
+	// Recognized command -> transparent rewrite via overwrite (no deny/bounce). Only a
+	// command that just reads inside the workspace is approved.
+	in := func(cmd, cwd string) string {
+		b, _ := json.Marshal(map[string]any{
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd, "Cwd": cwd}},
+			"workspacePaths": []string{t.TempDir(), "/work/app"},
+		})
+		return string(b)
 	}
-	if out := BuildAntigravityHookOutput(`{"toolCall":{"args":{"CommandLine":"cd api && npm ci"}}}`); !strings.Contains(out, `"CommandLine":"cd api && tok npm ci"`) {
-		t.Errorf("compound = %q", out)
+	for _, cwd := range []string{"", "/work/app/api"} {
+		if out := BuildAntigravityHookOutput(in("ls -la", cwd)); out != `{"decision":"allow","overwrite":{"CommandLine":"tok ls -la"}}` {
+			t.Errorf("ls in %q = %s", cwd, out)
+		}
+	}
+	for cmd, want := range map[string]string{
+		"cd api && npm ci":  `{"overwrite":{"CommandLine":"cd api && tok npm ci"}}`,
+		"rm -rf x && ls -a": `{"overwrite":{"CommandLine":"rm -rf x && tok ls -a"}}`,
+		"ls /etc":           `{"overwrite":{"CommandLine":"tok ls /etc"}}`,
+		// Harmless in bash, but PowerShell and cmd.exe would run x.
+		`grep "a\" ; x ; \"b" .`: `{"overwrite":{"CommandLine":"tok grep \"a\\\" ; x ; \\\"b\" ."}}`,
+		`grep 'a & x' .`:         `{"overwrite":{"CommandLine":"tok grep 'a & x' ."}}`,
+	} {
+		if out := BuildAntigravityHookOutput(in(cmd, "")); out != want {
+			t.Errorf("%s = %s, want %s", cmd, out, want)
+		}
+	}
+	if out := BuildAntigravityHookOutput(in("ls -la", "/elsewhere")); strings.Contains(out, "decision") {
+		t.Errorf("a command outside the workspace was approved: %s", out)
 	}
 	// Anything tok doesn't rewrite -> {} no-op, leaving Antigravity's normal auto-run decision alone.
 	for _, cmd := range []string{"cd /tmp", "tok git status", "git status | grep x"} {

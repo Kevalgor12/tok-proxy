@@ -42,7 +42,7 @@ func RunHookTest(hookPath string) (string, int) {
 	passed, failed := 0, 0
 
 	for _, c := range hookCases {
-		stdout, _ := hook.BuildClaudeHookOutput(c.payload)
+		stdout, _ := hook.SelfTestClaudeHookOutput(c.payload)
 		ok, reason := checkOutcome(c, stdout)
 		if ok {
 			passed++

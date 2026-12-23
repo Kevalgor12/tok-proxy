@@ -8,6 +8,7 @@ Save tokens when your AI coding assistant runs shell commands. tok compresses no
 - [Why use it](#why-use-it)
 - [How it saves tokens](#how-it-saves-tokens)
 - [Supported AI tools](#supported-ai-tools)
+- [Permissions](#permissions)
 - [Supported operating systems](#supported-operating-systems)
 - [Download and install](#download-and-install)
 - [Quick start](#quick-start)
@@ -81,6 +82,19 @@ tok works in two modes:
 | Cline / Roo Code | Guided |
 
 `tok init` detects the tools you have installed and sets up each one for you. For Claude Code it adds two hooks: one that rewrites Bash commands, and one at session start that lets tok tell sessions apart and notice when a conversation was compacted.
+
+## Permissions
+
+tok does not approve a command that Claude Code would have asked you about:
+
+- Commands that only read files in your project, such as `git status`, `ls`, or `grep`, run without a prompt, as they do without tok.
+- If an allow rule in your settings covers a command, such as `Bash(npm test:*)`, it runs without a prompt too. In plan and auto mode, Claude Code decides.
+- If a deny or ask rule may cover a command, tok leaves that command alone, so your rule works as you wrote it. The same goes for rules about files, such as `Read(./.env)`, and for commands you excluded from the sandbox.
+- For anything else, Claude Code decides as usual. The prompt then shows the command as tok runs it, such as `tok npm install`, and "don't ask again" saves a rule for that form.
+
+tok reads the rules from Claude Code's settings, including the ones an administrator sets. It can't see rules from the command line (`--allowedTools` and `--disallowedTools`), from the `allowed-tools` of a skill, or from Windows administrator settings that apply in WSL. For those, add the tok form of the command as well, such as `Bash(tok npm install:*)`. If tok can't read a settings file, it leaves every command alone, and `tok doctor` names the file.
+
+In Cursor and Antigravity, tok approves only plain commands that just read files in your project, without quotes, pipes, or `&&`, and leaves every other decision to the app.
 
 ## Supported operating systems
 

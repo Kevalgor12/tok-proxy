@@ -99,10 +99,22 @@ func DebugLogAgent(agent, payload string, acted bool) {
 // BuildClaudeHookOutput returns the JSON to print for a PreToolUse payload, and whether
 // there is anything to print (false = pass the command through untouched).
 func BuildClaudeHookOutput(payload string) (string, bool) {
+	return claudeHookOutput(payload, loadRules)
+}
+
+// SelfTestClaudeHookOutput is BuildClaudeHookOutput without the user's permission rules, so
+// a self-test checks tok's own rewriting whatever rules the user has.
+func SelfTestClaudeHookOutput(payload string) (string, bool) {
+	return claudeHookOutput(payload, func(string) (permissionRules, error) { return permissionRules{}, nil })
+}
+
+func claudeHookOutput(payload string, load func(root string) (permissionRules, error)) (string, bool) {
 	var obj struct {
 		ToolName  string         `json:"tool_name"`
 		ToolInput map[string]any `json:"tool_input"`
 		AgentID   string         `json:"agent_id"` // set only inside a subagent
+		Cwd       string         `json:"cwd"`
+		Mode      string         `json:"permission_mode"`
 	}
 	if json.Unmarshal([]byte(payload), &obj) != nil {
 		return "", false
@@ -129,6 +141,29 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 	if outcome.Kind != "allow" && outcome.Kind != "ask" {
 		return "", false // none / deny leaves the command untouched
 	}
+	root, cwd := projectFolders(obj.Cwd)
+	rules, err := load(root)
+	if err != nil {
+		return "", false // a rule tok can't read may cover this command
+	}
+	cursor := obj.ToolName == "Shell"
+	if cursor {
+		// Claude Code's allow rules don't speak for Cursor, which has its own.
+		rules.allow, rules.projectAllow = nil, nil
+		if dir, _ := obj.ToolInput["working_directory"].(string); dir != "" {
+			cwd = nativePath(dir)
+		}
+	}
+	approve, leave := decide(command, obj.Mode, cwd, root, rules)
+	if leave {
+		return "", false
+	}
+	if cursor && !plainLine.MatchString(command) {
+		approve = false // Cursor's shell may be PowerShell, which reads it differently
+	}
+	if off, _ := obj.ToolInput["dangerouslyDisableSandbox"].(bool); off {
+		approve = false // Claude Code asks before it runs anything outside its sandbox
+	}
 
 	// Carry the original tool_input over, overriding just the command.
 	toolInput := map[string]any{}
@@ -141,9 +176,13 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 		"hookEventName": "PreToolUse",
 		"updatedInput":  toolInput,
 	}
-	if outcome.Kind == "allow" {
+	switch {
+	case approve && outcome.Kind == "allow":
 		hookSpecificOutput["permissionDecision"] = "allow"
-		hookSpecificOutput["permissionDecisionReason"] = "tok auto-rewrite"
+		hookSpecificOutput["permissionDecisionReason"] = "tok rewrite of a command that needs no approval"
+	case cursor:
+		// Cursor can block an answer without a decision, and "ask" doesn't approve anything.
+		hookSpecificOutput["permissionDecision"] = "ask"
 	}
 
 	out, ok := marshalNoEscape(map[string]any{"hookSpecificOutput": hookSpecificOutput})
@@ -290,7 +329,7 @@ func ReadRegisteredClaudeCommand() string {
 // confirms it rewrites to a tok command. In-process, so the self-check is reliable
 // (a packaged binary re-spawning itself with piped stdin is not).
 func ProbeClaudeHook() (pass bool, rewrite, reason string) {
-	out, ok := BuildClaudeHookOutput(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`)
+	out, ok := SelfTestClaudeHookOutput(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`)
 	if !ok {
 		return false, "", "hook did not rewrite a Bash git command"
 	}
