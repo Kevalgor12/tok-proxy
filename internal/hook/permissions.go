@@ -97,8 +97,16 @@ type permissionRules struct {
 // stops reports whether a deny or ask rule may apply to any part of cmd when it runs in cwd.
 // It reads the rules as widely as it can, since a wrong match only leaves a command unwrapped.
 func (p permissionRules) stops(cmd, cwd string) bool {
-	return (len(p.stop) > 0 && p.stopsCommand(cmd)) ||
-		(len(p.private) > 0 && (p.namesPrivate(cmd) || p.namesPrivate(cwd)))
+	if len(p.stop) > 0 && p.stopsCommand(cmd) {
+		return true
+	}
+	if len(p.private) == 0 {
+		return false
+	}
+	// The folder may be a link, or have a short name itself, so its full name counts too.
+	full, err := filepath.EvalSymlinks(cwd)
+	return p.namesPrivate(cmd) || hasShortName(cmd) ||
+		p.namesPrivate(cwd) || p.namesPrivate(full) || (err != nil && hasShortName(cwd))
 }
 
 // stopsCommand tries the Bash rules from every word on, to see past an env assignment, a
@@ -122,23 +130,26 @@ func (p permissionRules) stopsCommand(cmd string) bool {
 	return false
 }
 
-// namesPrivate reports whether any word names a file or folder that a Read rule guards. A
-// backslash may be an escape or, on Windows, part of a path, so it tries both.
+// namesPrivate reports whether cmd names a file or folder that a Read rule guards.
 func (p permissionRules) namesPrivate(cmd string) bool {
-	for _, text := range []string{plainText(cmd), plainText(strings.ReplaceAll(cmd, `\`, "/"))} {
-		for _, name := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return strings.ContainsRune(" /=:,", r) }) {
-			name = onlyStars(name)
-			if runtime.GOOS == "windows" && shortName.MatchString(name) && !strings.HasPrefix(name, "head~") {
-				return true
-			}
-			for _, guarded := range p.private {
-				if mayMeet(guarded, name) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(namesIn(cmd), func(name string) bool {
+		return slices.ContainsFunc(p.private, func(guarded string) bool { return mayMeet(guarded, onlyStars(name)) })
+	})
+}
+
+// hasShortName reports whether cmd may name a file by its 8.3 name, which says too little
+// about its real one. HEAD~1 is a commit.
+func hasShortName(cmd string) bool {
+	return runtime.GOOS == "windows" && slices.ContainsFunc(namesIn(cmd), func(name string) bool {
+		return shortName.MatchString(name) && !strings.HasPrefix(name, "head~")
+	})
+}
+
+// namesIn returns the words of a command and the parts of the paths in it, in lower case. A
+// backslash may be an escape or, on Windows, part of a path, so it reads both ways.
+func namesIn(cmd string) []string {
+	both := plainText(cmd) + " " + plainText(strings.ReplaceAll(cmd, `\`, "/"))
+	return strings.FieldsFunc(strings.ToLower(both), func(r rune) bool { return strings.ContainsRune(" /=:,", r) })
 }
 
 // shortName matches the 8.3 name Windows may give a file besides its own, like SECRET~1.TXT.
@@ -480,8 +491,8 @@ func ruleBody(rule, tool string, wide bool) (string, bool) {
 
 // guardedNames returns what a command that names a file covered by a Read rule has to
 // mention: the last part of the rule's path that is not only wildcards, such as .env for
-// ./.env and secrets for ./secrets/**, and the words of that part, as namesPrivate would
-// split them. It is * when the rule covers every file. Case is dropped, as on Windows and
+// ./.env and secrets for ./secrets/**, and the words of that part, as namesIn would split
+// them. It is * when the rule covers every file. Case is dropped, as on Windows and
 // macOS it does not tell files apart.
 func guardedNames(pattern string) (names []string) {
 	// A backslash may be an escape or part of a Windows path.

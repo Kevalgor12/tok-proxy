@@ -243,6 +243,9 @@ func TestHookDecisionReadRules(t *testing.T) {
 		t.Errorf("a command run in a guarded folder = %s, want leave", got)
 	}
 	link(t, secrets, filepath.Join(c.project, "docs"))
+	if got := c.runInput("Bash", "default", filepath.Join(c.project, "docs"), map[string]any{"command": "grep key prod.txt"}); got != "leave" {
+		t.Errorf("a command run in a link to a guarded folder = %s, want leave", got)
+	}
 	c.expect("bypassPermissions", map[string]string{
 		"grep key docs/prod.txt": "leave",
 		"grep key readme.txt":    "allow",
