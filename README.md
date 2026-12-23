@@ -194,7 +194,7 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 | `tok eslint / biome / prettier <args>` | Lint issues grouped by rule and file |
 | `tok ruff / golangci-lint / rubocop <args>` | Diagnostics grouped by code |
 | `tok next build` | Build output, route table dropped |
-| `tok gh <pr, issue, run> ...` | GitHub CLI tables become counts |
+| `tok gh <pr, issue, run> ...` | GitHub CLI tables become counts plus one short line per row; `--json`, `--jq` and `--template` output is kept as is |
 | `tok ls [path]` | Compact listing from your own ls |
 | `tok tree [path]` | Tree view, noise folders hidden |
 | `tok cat <file>` | Code-aware filtering |

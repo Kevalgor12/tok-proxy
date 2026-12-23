@@ -24,6 +24,10 @@ func HandleGh(args []string, ultra bool) Result {
 	var filtered string
 
 	switch {
+	case ghRawOutput(args):
+		// JSON, a jq filter or a template is output the caller shaped on purpose, and
+		// comments are the content itself: keep them as they are.
+		filtered = strings.TrimSpace(util.StripAnsi(raw))
 	case sub == "pr" && verb == "list":
 		filtered = formatPrList(r.Stdout, ultra)
 	case sub == "pr" && verb == "view":
@@ -56,15 +60,28 @@ var (
 	ghShowingRe  = regexp.MustCompile(`(?i)^Showing\b`)
 	ghRunOkRe    = regexp.MustCompile(`(?i)\b(completed\s+success|✓|success)\b`)
 	ghRunFailRe  = regexp.MustCompile(`(?i)\b(failure|✗|X|cancelled|timed_out)\b`)
-	ghRunStatRe  = regexp.MustCompile(`(?i)success|failure|cancelled|in_progress|queued`)
-	ghDigitsRe   = regexp.MustCompile(`^\d+$`)
 	ghPassRe     = regexp.MustCompile(`(?i)\bpass\b|✓`)
 	ghFailRe     = regexp.MustCompile(`(?i)\bfail\b|✗|X`)
 	ghPendingRe  = regexp.MustCompile(`(?i)\bpending\b|in_progress`)
-	ghTitleRe    = regexp.MustCompile(`(?im)^title:\s*(.+)$`)
-	ghStateRe    = regexp.MustCompile(`(?im)^state:\s*(.+)$`)
-	ghReviewerRe = regexp.MustCompile(`(?im)^reviewers:\s*(.+)$`)
+	ghTitleRe    = regexp.MustCompile(`(?im)^title:[ \t]*(.+)$`)
+	ghStateRe    = regexp.MustCompile(`(?im)^state:[ \t]*(.+)$`)
+	ghReviewerRe = regexp.MustCompile(`(?im)^reviewers:[ \t]*(.+)$`)
 )
+
+// ghRawOutput reports whether the arguments ask gh for output tok must not reshape: JSON
+// fields, a jq filter, a Go template, a PR's comments, or the browser.
+func ghRawOutput(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		switch strings.SplitN(a, "=", 2)[0] {
+		case "--json", "--jq", "-q", "--template", "-t", "--comments", "-c", "--web", "-w":
+			return true
+		}
+	}
+	return false
+}
 
 func tableRows(raw string) []string {
 	var out []string
@@ -83,12 +100,12 @@ func formatPrList(raw string, ultra bool) string {
 		if ultra {
 			return "0 PRs"
 		}
-		return "no open pull requests"
+		return "no pull requests"
 	}
 	if ultra {
 		return fmt.Sprintf("%d PRs", len(rows))
 	}
-	out := []string{fmt.Sprintf("%d open %s:", len(rows), plural(len(rows), "PR", "PRs"))}
+	out := []string{fmt.Sprintf("%d %s:", len(rows), plural(len(rows), "PR", "PRs"))}
 	for _, row := range limit(rows, 20) {
 		cols := strings.Split(row, "\t")
 		num := strings.TrimPrefix(strings.TrimSpace(col(cols, 0)), "#")
@@ -98,9 +115,19 @@ func formatPrList(raw string, ultra bool) string {
 		if branch != "" {
 			line += " [" + branch + "]"
 		}
-		out = append(out, line)
+		out = append(out, line+notOpen(col(cols, 3)))
 	}
 	return strings.Join(out, "\n")
+}
+
+// notOpen returns " (state)" for a PR or issue that isn't open, so a list fetched with
+// --state all or closed says which rows are which.
+func notOpen(state string) string {
+	state = strings.ToLower(strings.TrimSpace(state))
+	if state == "" || state == "open" {
+		return ""
+	}
+	return " (" + state + ")"
 }
 
 func formatIssueList(raw string, ultra bool) string {
@@ -109,17 +136,17 @@ func formatIssueList(raw string, ultra bool) string {
 		if ultra {
 			return "0 issues"
 		}
-		return "no open issues"
+		return "no issues"
 	}
 	if ultra {
 		return fmt.Sprintf("%d issues", len(rows))
 	}
-	out := []string{fmt.Sprintf("%d open %s:", len(rows), plural(len(rows), "issue", "issues"))}
+	out := []string{fmt.Sprintf("%d %s:", len(rows), plural(len(rows), "issue", "issues"))}
 	for _, row := range limit(rows, 20) {
 		cols := strings.Split(row, "\t")
 		num := strings.TrimPrefix(strings.TrimSpace(col(cols, 0)), "#")
 		title := clip(strings.TrimSpace(firstNonEmpty(col(cols, 2), col(cols, 1))), 60)
-		out = append(out, fmt.Sprintf("  #%s %s", num, title))
+		out = append(out, fmt.Sprintf("  #%s %s", num, title)+notOpen(col(cols, 1)))
 	}
 	return strings.Join(out, "\n")
 }
@@ -156,34 +183,40 @@ func formatRunList(raw string, ultra bool) string {
 	}
 	out := []string{head}
 	for _, row := range limit(rows, 10) {
-		cols := strings.Split(row, "\t")
-		for i, c := range cols {
-			cols[i] = strings.TrimSpace(c)
-		}
-		status := ""
-		for _, c := range cols {
-			if ghRunStatRe.MatchString(c) {
-				status = c
-				break
-			}
-		}
-		if status == "" {
-			status = col(cols, 0)
-		}
-		name := ""
-		for _, c := range cols {
-			if c != "" && c != status && !ghDigitsRe.MatchString(c) {
-				name = c
-				break
-			}
-		}
-		out = append(out, clip(fmt.Sprintf("  %s %s", status, name), 70))
+		out = append(out, "  "+runRow(row))
 	}
 	return strings.Join(out, "\n")
 }
 
+var ghRunStates = map[string]bool{
+	"completed": true, "in_progress": true, "queued": true, "requested": true,
+	"waiting": true, "pending": true, "action_required": true,
+}
+
+// runRow shortens one row of `gh run list` to the result, the run ID that `gh run view`
+// takes, the workflow, the branch and the title. gh prints status, conclusion, title,
+// workflow, branch, event, ID, elapsed time and age, separated by tabs; a row in another
+// layout keeps all its columns.
+func runRow(row string) string {
+	var cols []string
+	for _, c := range strings.Split(row, "\t") {
+		cols = append(cols, strings.TrimSpace(c))
+	}
+	if len(cols) >= 7 && ghRunStates[cols[0]] {
+		result := firstNonEmpty(cols[1], cols[0])
+		return clip(fmt.Sprintf("%s %s %s %s: %s", result, cols[6], cols[3], cols[4], cols[2]), 120)
+	}
+	var kept []string
+	for _, c := range cols {
+		if c != "" {
+			kept = append(kept, c)
+		}
+	}
+	return clip(strings.Join(kept, " "), 120)
+}
+
 func formatPrView(raw string, ultra bool) string {
-	clean := util.StripAnsi(raw)
+	clean := strings.ReplaceAll(util.StripAnsi(raw), "\r\n", "\n")
 	title := submatch(ghTitleRe, clean)
 	state := submatch(ghStateRe, clean)
 	reviewers := submatch(ghReviewerRe, clean)
@@ -200,7 +233,8 @@ func formatPrView(raw string, ultra bool) string {
 	if reviewers != "" {
 		out = append(out, "reviewers: "+reviewers)
 	}
-	if i := strings.Index(clean, "--\n"); i >= 0 {
+	// The metadata ends at a line that is exactly "--"; a "---" rule in the body is not it.
+	if i := strings.Index("\n"+clean, "\n--\n"); i >= 0 {
 		body := strings.TrimSpace(clean[i+3:])
 		if body != "" {
 			out = append(out, "", util.Truncate(body, 15))
