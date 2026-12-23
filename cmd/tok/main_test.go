@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/Kevalgor12/tok-proxy/internal/run"
 )
 
 func TestParseGlobalFlags(t *testing.T) {
@@ -88,5 +90,48 @@ func TestNeverBigger(t *testing.T) {
 	}
 	if got := neverBigger("ok", ""); got != "ok" {
 		t.Errorf("empty raw keeps the status word, got %q", got)
+	}
+}
+
+func TestResolveLauncher(t *testing.T) {
+	cases := []struct {
+		in, tool, args, launcher string // launcher "" means none registered
+	}{
+		{"git status", "git", "status", ""},
+		{"pnpm test", "pnpm", "test", ""},
+		{"npx create-react-app foo", "npx", "create-react-app foo", ""},
+		{"npx tsc --noEmit", "tsc", "--noEmit", "npx tsc"},
+		{"npx -y jest --ci", "jest", "--ci", "npx -y jest"},
+		{"bunx vitest run", "vitest", "run", "bunx vitest"},
+		{"pnpm exec eslint .", "eslint", ".", "pnpm exec eslint"},
+		{"pnpm prettier --check .", "prettier", "--check .", "pnpm prettier"},
+		{"yarn dlx prisma generate", "prisma", "generate", "yarn dlx prisma"},
+		{"npm exec -- tsc -p .", "tsc", "-p .", "npm exec -- tsc"},
+		{"npx playwright test", "playwright", "test", "npx playwright"},
+		{"python -m pytest -q", "pytest", "-q", "python -m pytest"},
+		{"python3.12 -m pip list", "pip", "list", "python3.12 -m pip"},
+		{"python script.py", "python", "script.py", ""},
+		{"uv run pytest -x", "pytest", "-x", "uv run pytest"},
+		{"uv run python -m pytest", "pytest", "", "uv run python -m pytest"},
+		{"uv run python manage.py test", "uv", "run python manage.py test", ""},
+		{"uv pip install x", "uv", "pip install x", ""},
+		{"poetry run ruff check .", "ruff", "check .", "poetry run ruff"},
+		{"uvx ruff check", "ruff", "check", "uvx ruff"},
+		{"bundle exec rspec spec/a_spec.rb", "rspec", "spec/a_spec.rb", "bundle exec rspec"},
+		{"bundle install", "bundle", "install", ""},
+		{"/mingw64/bin/git log -1", "git", "log -1", "/mingw64/bin/git"},
+		{"C:/Git/cmd/git.exe status", "git", "status", "C:/Git/cmd/git.exe"},
+		{"node_modules/.bin/jest --ci", "jest", "--ci", "node_modules/.bin/jest"},
+		{".venv/bin/python -m pytest", "pytest", "", ".venv/bin/python -m pytest"},
+	}
+	for _, c := range cases {
+		argv := strings.Fields(c.in)
+		tool, args := resolveLauncher(argv[0], argv[1:])
+		if tool != c.tool || strings.Join(args, " ") != c.args {
+			t.Errorf("resolveLauncher(%q) = %q %q, want %q %q", c.in, tool, args, c.tool, c.args)
+		}
+		if got := strings.Join(run.Launcher(tool), " "); c.launcher != "" && got != c.launcher {
+			t.Errorf("resolveLauncher(%q) launcher = %q, want %q", c.in, got, c.launcher)
+		}
 	}
 }

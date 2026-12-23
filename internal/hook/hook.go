@@ -112,6 +112,11 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 	if command == "" {
 		return "", false
 	}
+	// A background command is usually a server or watcher, and Claude reads its output while
+	// it runs. tok prints only when a command exits, so background commands stay as they are.
+	if bg, _ := obj.ToolInput["run_in_background"].(bool); bg {
+		return "", false
+	}
 
 	outcome := registry.RewriteCommand(command)
 	if outcome.Kind != "allow" && outcome.Kind != "ask" {

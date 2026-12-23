@@ -18,9 +18,11 @@ type hookCase struct {
 var hookCases = []hookCase{
 	{"rewrites bare git status", `{"tool_name":"Bash","tool_input":{"command":"git status"}}`, "tok git status", false},
 	{"rewrites npm install", `{"tool_name":"Bash","tool_input":{"command":"npm install react"}}`, "tok npm install", false},
-	{"rewrites npx tsc", `{"tool_name":"Bash","tool_input":{"command":"npx tsc --noEmit"}}`, "tok tsc", false},
+	{"rewrites npx tsc", `{"tool_name":"Bash","tool_input":{"command":"npx tsc --noEmit"}}`, "tok npx tsc", false},
+	{"keeps a tail pipe after the command", `{"tool_name":"Bash","tool_input":{"command":"go test ./... 2>&1 | tail -5"}}`, "tok go test ./... 2>&1 | tail -5", false},
 	{"leaves cd alone", `{"tool_name":"Bash","tool_input":{"command":"cd /tmp"}}`, "", true},
-	{"leaves shell pipelines alone (safety)", `{"tool_name":"Bash","tool_input":{"command":"git status | head"}}`, "", true},
+	{"leaves other pipes alone (safety)", `{"tool_name":"Bash","tool_input":{"command":"git status | grep modified"}}`, "", true},
+	{"leaves background commands alone", `{"tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}`, "", true},
 	{"no-op when already prefixed with tok", `{"tool_name":"Bash","tool_input":{"command":"tok git status"}}`, "", true},
 	{"passes non-Bash tools through", `{"tool_name":"Read","tool_input":{"command":""}}`, "", true},
 }

@@ -21,7 +21,8 @@ func TestBuildClaudeHookOutputRewrites(t *testing.T) {
 func TestBuildClaudeHookOutputPassThrough(t *testing.T) {
 	cases := map[string]string{
 		"non-Bash tool": `{"tool_name":"Read","tool_input":{"file":"x"}}`,
-		"pipeline":      `{"tool_name":"Bash","tool_input":{"command":"git log | head"}}`,
+		"pipeline":      `{"tool_name":"Bash","tool_input":{"command":"git log | grep fix"}}`,
+		"background":    `{"tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}`,
 		"no rule":       `{"tool_name":"Bash","tool_input":{"command":"whoami"}}`,
 		"bad json":      `not json`,
 	}

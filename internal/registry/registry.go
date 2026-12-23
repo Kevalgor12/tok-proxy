@@ -1,10 +1,11 @@
 // Package registry is the single source of truth for command rewrite rules: which shell
-// commands get proxied through tok, and how their leading token is rewritten. The hook
-// and `tok rewrite` both decide here.
+// commands get proxied through tok. The hook and `tok rewrite` both decide here.
 package registry
 
 import (
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -15,94 +16,104 @@ type Outcome struct {
 	Rewritten string
 }
 
+// A rule matches a command tok has a handler for. Matching runs on the command with env
+// assignments, a timeout wrapper, and safe trailing pipes set aside, and with a program
+// typed as a path (/mingw64/bin/git, node_modules/.bin/jest) reduced to its name. A match
+// rewrites the command to "tok " + the command exactly as typed; tok resolves launchers
+// like npx and python -m itself.
 type rule struct {
-	re      *regexp.Regexp
-	replace string
-	action  string // "", "allow", "ask", "deny"
+	re     *regexp.Regexp
+	action string // "", "allow", "ask", "deny"
 }
 
-// Order matters: more specific rules (npx tsc, pulumi preview) come before generic ones.
-var rules = []rule{
-	// Bypass - already a tok command.
-	{regexp.MustCompile(`^tok(\s|$)`), "__noop__", ""},
+const (
+	jsTools = `tsc|jest|vitest|mocha|eslint|prettier|biome|prisma`
+	jsRun   = `(?:npx|bunx)\s+(?:(?:-y|--yes|-q|--quiet|--no-install)\s+)*`
+)
 
-	// npx invocations of supported tools.
-	{regexp.MustCompile(`^npx\s+tsc(\s|$)`), "tok tsc$1", ""},
-	{regexp.MustCompile(`^npx\s+jest(\s|$)`), "tok jest$1", ""},
-	{regexp.MustCompile(`^npx\s+vitest(\s|$)`), "tok vitest$1", ""},
-	{regexp.MustCompile(`^npx\s+mocha(\s|$)`), "tok mocha$1", ""},
-	{regexp.MustCompile(`^npx\s+eslint(\s|$)`), "tok eslint$1", ""},
-	{regexp.MustCompile(`^npx\s+prettier(\s|$)`), "tok prettier$1", ""},
-	{regexp.MustCompile(`^npx\s+biome(\s|$)`), "tok biome$1", ""},
-	{regexp.MustCompile(`^npx\s+prisma(\s|$)`), "tok prisma$1", ""},
-	{regexp.MustCompile(`^(?:npx\s+)?playwright\s+test(\s|$)`), "tok playwright test$1", ""},
-	{regexp.MustCompile(`^(?:npx\s+)?next\s+build(\s|$)`), "tok next build$1", ""},
-	{regexp.MustCompile(`^(?:npx\s+)?next\s+lint(\s|$)`), "tok next lint$1", ""},
+var rules = []rule{
+	// JS tools behind a package runner. tok keeps the runner and finds the tool behind it.
+	{re: regexp.MustCompile(`^` + jsRun + `(?:` + jsTools + `)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:` + jsRun + `)?playwright\s+test(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:` + jsRun + `)?next\s+(?:build|lint)(\s|$)`)},
 
 	// Targeted subcommands only - don't mis-summarize unrelated tasks like `pulumi stack`.
-	{regexp.MustCompile(`^rake\s+test(\s|$)`), "tok rake test$1", ""},
-	{regexp.MustCompile(`^pulumi\s+(preview|up|destroy)(\s|$)`), "tok pulumi $1$2", ""},
-	{regexp.MustCompile(`^terraform\s+(plan|apply)(\s|$)`), "tok terraform $1$2", ""},
+	{re: regexp.MustCompile(`^rake\s+test(\s|$)`)},
+	{re: regexp.MustCompile(`^pulumi\s+(?:preview|up|destroy)(\s|$)`)},
+	{re: regexp.MustCompile(`^terraform\s+(?:plan|apply)(\s|$)`)},
 
-	// Direct invocations.
-	{regexp.MustCompile(`^git(\s|$)`), "tok git$1", ""},
-	{regexp.MustCompile(`^npm(\s|$)`), "tok npm$1", ""},
-	{regexp.MustCompile(`^pnpm(\s|$)`), "tok pnpm$1", ""},
-	{regexp.MustCompile(`^yarn(\s|$)`), "tok yarn$1", ""},
-	{regexp.MustCompile(`^tsc(\s|$)`), "tok tsc$1", ""},
-	{regexp.MustCompile(`^jest(\s|$)`), "tok jest$1", ""},
-	{regexp.MustCompile(`^vitest(\s|$)`), "tok vitest$1", ""},
-	{regexp.MustCompile(`^mocha(\s|$)`), "tok mocha$1", ""},
-	{regexp.MustCompile(`^eslint(\s|$)`), "tok eslint$1", ""},
-	{regexp.MustCompile(`^prettier(\s|$)`), "tok prettier$1", ""},
-	{regexp.MustCompile(`^biome(\s|$)`), "tok biome$1", ""},
-	{regexp.MustCompile(`^docker(\s|$)`), "tok docker$1", ""},
-	{regexp.MustCompile(`^kubectl(\s|$)`), "tok kubectl$1", ""},
-	{regexp.MustCompile(`^ls(\s|$)`), "tok ls$1", ""},
-	{regexp.MustCompile(`^grep(\s|$)`), "tok grep$1", ""},
-	{regexp.MustCompile(`^rg(\s|$)`), "tok grep$1", ""},
-	{regexp.MustCompile(`^find(\s|$)`), "tok find$1", ""},
+	// Python modules and project runners.
+	{re: regexp.MustCompile(`^(?:python[0-9.]*|py)\s+-m\s+(?:pytest|ruff|pip)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:poetry|pipenv|pdm|hatch)\s+run\s+(?:pytest|ruff|python[0-9.]*\s+-m\s+(?:pytest|ruff))(\s|$)`)},
+	{re: regexp.MustCompile(`^uvx\s+(?:pytest|ruff)(\s|$)`)},
 
-	// GitHub CLI.
-	{regexp.MustCompile(`^gh(\s|$)`), "tok gh$1", ""},
-
-	// Non-JS test runners.
-	{regexp.MustCompile(`^pytest(\s|$)`), "tok pytest$1", ""},
-	{regexp.MustCompile(`^rspec(\s|$)`), "tok rspec$1", ""},
-
-	// Go / Rust toolchains - the handler dispatches per subcommand.
-	{regexp.MustCompile(`^go(\s|$)`), "tok go$1", ""},
-	{regexp.MustCompile(`^cargo(\s|$)`), "tok cargo$1", ""},
-
-	// Linters / compilers for other ecosystems.
-	{regexp.MustCompile(`^ruff(\s|$)`), "tok ruff$1", ""},
-	{regexp.MustCompile(`^golangci-lint(\s|$)`), "tok golangci-lint$1", ""},
-	{regexp.MustCompile(`^rubocop(\s|$)`), "tok rubocop$1", ""},
-
-	// Package managers / codegen.
-	{regexp.MustCompile(`^pip(\s|$)`), "tok pip$1", ""},
-	{regexp.MustCompile(`^uv(\s|$)`), "tok uv$1", ""},
-	{regexp.MustCompile(`^bundle(\s|$)`), "tok bundle$1", ""},
-	{regexp.MustCompile(`^prisma(\s|$)`), "tok prisma$1", ""},
-	{regexp.MustCompile(`^gem(\s|$)`), "tok gem$1", ""},
-
-	// HTTP fetchers.
-	{regexp.MustCompile(`^curl(\s|$)`), "tok curl$1", ""},
-	{regexp.MustCompile(`^wget(\s|$)`), "tok wget$1", ""},
+	// Direct invocations; handlers dispatch per subcommand where it matters.
+	{re: regexp.MustCompile(`^(?:git|npm|pnpm|yarn|tsc|jest|vitest|mocha|eslint|prettier|biome)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:docker|kubectl|gh|ls|grep|rg|find)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:pytest|rspec|go|cargo|ruff|golangci-lint|rubocop)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:pip|pip3|uv|bundle|prisma|gem|curl|wget)(\s|$)`)},
 }
 
-// segUnsafe flags the shell tokens that make a single segment unsafe to rewrite at the
-// front - a pipe, redirect, subshell, command substitution, background, or newline. The word
-// tok would rewrite might feed a pipe or land inside a subshell, so those segments pass
-// through untouched. (Sequential operators && || ; are handled by splitting, not here.)
-var segUnsafe = regexp.MustCompile("[|&$()<>\n\x60]")
+// leaveAlone matches commands that are never rewritten: dev servers, watchers, and followed
+// logs keep running until stopped, but tok prints only once a command exits; `run` and `exec`
+// print another program's output, which tok would pass through unchanged anyway.
+var leaveAlone = []struct{ re, unless *regexp.Regexp }{
+	{re: regexp.MustCompile(`^(?:npm|pnpm|yarn)\s+(?:run\s+|run-script\s+)?(?:[\w.-]+:)*(?:dev|start|serve|watch|preview|storybook)[\w:-]*(\s|$)`)},
+	{re: regexp.MustCompile(`\s--watch(?:All)?(?:=(?:true|1))?(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:tsc|mocha|(?:npx|bunx)\s+(?:tsc|mocha))\s(?:.*\s)?-w(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:docker|kubectl)\s(?:.*\s)?logs\s(?:.*\s)?(?:-f|--follow)(\s|$)`)},
+	{re: regexp.MustCompile(`^kubectl\s(?:.*\s)?(?:-w|--watch)(\s|$)`)},
+	{re: regexp.MustCompile(`^docker\s+(?:compose\s+)?(?:attach|events|stats)(\s|$)`)},
+	{re: regexp.MustCompile(`^docker\s+(?:compose\s+)?up(\s|$)`), unless: regexp.MustCompile(`\s(?:-d|--detach)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:docker\s+(?:compose\s+)?(?:run|exec)|kubectl\s+exec|go\s+run|cargo\s+(?:run|watch))(\s|$)`)},
+}
+
+// headUnsafe matches listings and fetches that a `| head` pipe stops early. Behind tok they
+// would run to completion first, so with a head pipe they are left alone.
+var headUnsafe = regexp.MustCompile(`^(?:find|grep|rg|ls|curl|wget|gh)(\s|$)`)
+
+// unsafeChars are the shell tokens that make a segment unsafe to wrap: a pipe or redirect
+// that isn't one of the safe suffixes, a subshell, expansion, background job, or newline.
+// (Sequential operators && || ; are handled by splitting.)
+const unsafeChars = "|&$()<>\n`"
+
+// hasUnsafeToken reports whether s has an unsafe token where the shell would act on it:
+// anywhere outside quotes, and for $ and backquotes also inside double quotes. Inside single
+// quotes everything is literal. An escaped unsafe character still counts, to stay cautious.
+func hasUnsafeToken(s string) bool {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case inSingle:
+			inSingle = c != '\''
+		case c == '\\':
+			if i+1 < len(s) && strings.IndexByte(unsafeChars, s[i+1]) >= 0 {
+				return true
+			}
+			i++
+		case inDouble:
+			if c == '$' || c == '`' {
+				return true
+			}
+			inDouble = c != '"'
+		case c == '\'':
+			inSingle = true
+		case c == '"':
+			inDouble = true
+		case strings.IndexByte(unsafeChars, c) >= 0:
+			return true
+		}
+	}
+	return false
+}
 
 // RewriteCommand decides how a shell command should be proxied through tok. Real agent
 // commands are usually compound ("cd api && npm ci && npm run build"), so the command is
 // split on the top-level sequential operators (&& || ;) and each recognized, side-effect-free
-// segment is rewritten independently; segments with pipes/redirects/subshells, or commands
-// tok doesn't know, are left exactly as they were. tok preserves every command's exit code,
-// so && / || / ; chaining behaves identically after the rewrite.
+// segment is rewritten independently; segments with other pipes, redirects or subshells, or
+// commands tok doesn't know, are left exactly as they were. tok preserves every command's
+// exit code, so && / || / ; chaining behaves identically after the rewrite.
 func RewriteCommand(input string) Outcome {
 	cmd := strings.TrimSpace(input)
 	if cmd == "" {
@@ -143,34 +154,221 @@ func RewriteCommand(input string) Outcome {
 	return Outcome{Kind: kind, Rewritten: b.String()}
 }
 
-// rewriteSegment rewrites one segment's leading command if it is recognized and safe,
+// rewriteSegment rewrites one segment if tok handles its command and it is safe to wrap,
 // preserving the segment's surrounding whitespace. Returns the (possibly unchanged) segment
 // and the decision: "allow" / "ask" / "deny" when a rule matched, "none" otherwise.
 func rewriteSegment(seg string) (string, string) {
 	trimmed := strings.TrimSpace(seg)
-	if trimmed == "" || segUnsafe.MatchString(trimmed) {
+	if trimmed == "" {
 		return seg, "none"
 	}
-	for _, r := range rules {
-		if !r.re.MatchString(trimmed) {
-			continue
-		}
-		if r.replace == "__noop__" {
-			return seg, "none" // already a tok command
-		}
-		rewritten := r.re.ReplaceAllString(trimmed, r.replace)
-		lead := seg[:len(seg)-len(strings.TrimLeft(seg, " \t"))]
-		trail := seg[len(strings.TrimRight(seg, " \t")):]
-		switch r.action {
-		case "deny":
-			return seg, "deny"
-		case "ask":
-			return lead + rewritten + trail, "ask"
-		default:
-			return lead + rewritten + trail, "allow"
+	body, suffix, sfx := splitSafeSuffix(trimmed)
+	if body == "" || hasUnsafeToken(body) {
+		return seg, "none"
+	}
+	prefix, core := splitPrefix(body)
+	program, rest := firstToken(core)
+	name := ProgramName(program)
+	if name == "" || name == "tok" {
+		return seg, "none"
+	}
+	norm := name + rest
+
+	var matched *rule
+	for i := range rules {
+		if rules[i].re.MatchString(norm) {
+			matched = &rules[i]
+			break
 		}
 	}
-	return seg, "none"
+	if matched == nil || leftAlone(norm) {
+		return seg, "none"
+	}
+	if sfx.headFirst {
+		if headUnsafe.MatchString(norm) {
+			return seg, "none"
+		}
+		rest = limitGitLog(name, rest, sfx.headLines)
+	}
+
+	flags := ""
+	if sfx.dropStderr {
+		flags = "--no-stderr "
+	}
+	rewritten := prefix + "tok " + flags + program + rest + suffix
+	lead := seg[:len(seg)-len(strings.TrimLeft(seg, " \t"))]
+	trail := seg[len(strings.TrimRight(seg, " \t")):]
+	switch matched.action {
+	case "deny":
+		return seg, "deny"
+	case "ask":
+		return lead + rewritten + trail, "ask"
+	default:
+		return lead + rewritten + trail, "allow"
+	}
+}
+
+func leftAlone(norm string) bool {
+	for _, l := range leaveAlone {
+		if l.re.MatchString(norm) && (l.unless == nil || !l.unless.MatchString(norm)) {
+			return true
+		}
+	}
+	return false
+}
+
+// suffixInfo describes the safe suffixes split off a segment.
+type suffixInfo struct {
+	headFirst  bool // the first pipe after the command is `head`
+	headLines  int  // lines that head keeps, 0 when it counts bytes or the count is unknown
+	dropStderr bool // the command's own stderr goes to /dev/null
+}
+
+var (
+	pipeStageRe   = regexp.MustCompile(`\|\s*(head|tail|cat)((?:\s+(?:-[nc]\s*[+-]?\d+[kKmMbB]?|-\d+|--(?:lines|bytes)(?:=|\s+)[+-]?\d+[kKmMbB]?|-q|--quiet|--silent))*)\s*$`)
+	headLinesRe   = regexp.MustCompile(`(?:^|\s)(?:-n\s*(\+?\d+)|-(\d+)|--lines(?:=|\s+)(\+?\d+))(?:\s|$)`)
+	stderrToOutRe = regexp.MustCompile(`\s+2>&1\s*$`)
+	stderrNullRe  = regexp.MustCompile(`\s+2>\s*/dev/null\s*$`)
+	stdinNullRe   = regexp.MustCompile(`\s+<\s*/dev/null\s*$`)
+)
+
+// splitSafeSuffix splits off the trailing pieces that work the same behind tok: pipes into
+// head, tail, or cat with a plain count, `2>&1`, `2>/dev/null`, and `< /dev/null`. They are
+// kept verbatim in suffix. Anything else (`| grep`, `> file`) stays in body, which the caller
+// then rejects as unsafe.
+func splitSafeSuffix(s string) (body, suffix string, info suffixInfo) {
+	body = s
+	stderrNull := false
+	for {
+		if loc := pipeStageRe.FindStringSubmatchIndex(body); loc != nil {
+			before := body[:loc[0]]
+			if strings.TrimSpace(before) == "" || strings.HasSuffix(before, `\`) {
+				break
+			}
+			switch stage, args := body[loc[2]:loc[3]], body[loc[4]:loc[5]]; stage {
+			case "head":
+				info.headFirst, info.headLines = true, headCount(args)
+				if info.headLines < 0 {
+					info.headFirst = false // `head -n -5` reads everything, like tail
+				}
+			case "tail":
+				info.headFirst = false
+			}
+			// A redirect seen so far belonged to the stage just removed, not the command.
+			stderrNull = false
+			suffix = body[len(strings.TrimRight(before, " \t")):] + suffix
+			body = strings.TrimRight(before, " \t")
+			continue
+		}
+		if loc := stderrNullRe.FindStringIndex(body); loc != nil {
+			stderrNull = true
+			suffix, body = body[loc[0]:]+suffix, body[:loc[0]]
+			continue
+		}
+		if loc := stderrToOutRe.FindStringIndex(body); loc != nil {
+			suffix, body = body[loc[0]:]+suffix, body[:loc[0]]
+			continue
+		}
+		if loc := stdinNullRe.FindStringIndex(body); loc != nil {
+			suffix, body = body[loc[0]:]+suffix, body[:loc[0]]
+			continue
+		}
+		break
+	}
+	info.dropStderr = stderrNull
+	return body, suffix, info
+}
+
+// headCount returns the line count of a head stage: 10 by default, 0 when it counts bytes,
+// and -1 for the "all but the last N" form.
+func headCount(args string) int {
+	if strings.Contains(args, "-c") || strings.Contains(args, "--bytes") {
+		return 0
+	}
+	if strings.Contains(args, "-n -") || strings.Contains(args, "-n-") || strings.Contains(args, "--lines=-") {
+		return -1
+	}
+	m := headLinesRe.FindStringSubmatch(args)
+	if m == nil {
+		return 10
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			n, _ := strconv.Atoi(strings.TrimPrefix(g, "+"))
+			return n
+		}
+	}
+	return 10
+}
+
+var (
+	gitLogRe   = regexp.MustCompile(`^(\s+log)(\s|$)`)
+	gitLimitRe = regexp.MustCompile(`\s(?:-n\s*\d+|-\d+|--max-count(?:=|\s+)\d+|--reverse)(?:\s|$)`)
+)
+
+// limitGitLog adds `-n N` to a `git log | head -N` so git stops after the commits head can
+// show instead of walking the whole history first. Every commit prints at least one line, so
+// head's output is unchanged.
+func limitGitLog(name, rest string, n int) string {
+	if name != "git" || n <= 0 || !gitLogRe.MatchString(rest) || gitLimitRe.MatchString(rest) {
+		return rest
+	}
+	return gitLogRe.ReplaceAllString(rest, fmt.Sprintf("$1 -n %d$2", n))
+}
+
+var (
+	envAssignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"\\]*"|[^\s'"\\]*)\s+`)
+	timeoutRe   = regexp.MustCompile(`^timeout\s+(?:(?:-[ks]\s+\S+|--?[a-z][a-z-]*(?:=\S+)?)\s+)*\d+(?:\.\d+)?[smhd]?\s+`)
+)
+
+// splitPrefix splits leading env assignments (`CI=1 FOO=bar`) and a `timeout N` wrapper off
+// the command. They stay in front of tok, which passes the environment on to the command.
+func splitPrefix(s string) (prefix, core string) {
+	core = s
+	for {
+		if m := envAssignRe.FindString(core); m != "" {
+			prefix, core = prefix+m, core[len(m):]
+			continue
+		}
+		if m := timeoutRe.FindString(core); m != "" {
+			prefix, core = prefix+m, core[len(m):]
+			continue
+		}
+		return prefix, core
+	}
+}
+
+// firstToken splits the program token (possibly a quoted path) from the rest of the command.
+func firstToken(s string) (program, rest string) {
+	if s == "" {
+		return "", ""
+	}
+	if q := s[0]; q == '"' || q == '\'' {
+		if end := strings.IndexByte(s[1:], q); end >= 0 {
+			return s[:end+2], s[end+2:]
+		}
+		return s, ""
+	}
+	if i := strings.IndexAny(s, " \t"); i >= 0 {
+		return s[:i], s[i:]
+	}
+	return s, ""
+}
+
+// ProgramName reduces a program token to the name tok dispatches on: quotes and directories
+// are dropped, and so is a Windows executable extension ("C:/Git/cmd/git.exe" -> "git").
+func ProgramName(token string) string {
+	t := strings.Trim(token, `"'`)
+	if i := strings.LastIndexAny(t, `/\`); i >= 0 {
+		t = t[i+1:]
+	}
+	lower := strings.ToLower(t)
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		if strings.HasSuffix(lower, ext) {
+			return lower[:len(lower)-len(ext)]
+		}
+	}
+	return t
 }
 
 // splitOperators splits cmd on the top-level sequential operators && || ; while respecting

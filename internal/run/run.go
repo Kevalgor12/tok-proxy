@@ -29,17 +29,40 @@ type Result struct {
 	ExecMs   int
 }
 
+// launchers maps a tool name to the argv prefix that actually starts it: "jest" to
+// ["npx", "jest"], "pytest" to ["python", "-m", "pytest"], or "git" to the path the caller
+// typed. Handlers keep calling Run("jest", args) and get the launcher for free.
+var launchers = map[string][]string{}
+
+// SetLauncher makes every later Run(tool, args) execute prefix followed by args.
+func SetLauncher(tool string, prefix []string) {
+	if len(prefix) > 0 {
+		launchers[tool] = append([]string(nil), prefix...)
+	}
+}
+
+// Launcher returns the argv prefix registered for tool, or nil.
+func Launcher(tool string) []string { return launchers[tool] }
+
+// DropStderr discards the command's stderr, for commands the caller ran with 2>/dev/null.
+var DropStderr bool
+
 // Interrupted reports whether a command was stopped by Ctrl+C or a termination signal, such
 // as the one `timeout` sends. The output captured up to then is still returned.
 var Interrupted bool
 
 // Run executes the command and captures stdout/stderr/exit code.
 func Run(cmd string, args []string) Result {
+	if p, ok := launchers[cmd]; ok {
+		cmd, args = p[0], append(append([]string(nil), p[1:]...), args...)
+	}
 	start := time.Now()
 	c := buildCmd(cmd, args)
 	var stdout, stderr strings.Builder
 	c.Stdout = &stdout
-	c.Stderr = &stderr
+	if !DropStderr {
+		c.Stderr = &stderr
+	}
 	// A background process the command left running can hold its output open long after it
 	// exits; stop waiting for that output shortly after the command itself is done.
 	c.WaitDelay = 2 * time.Second

@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/analytics"
@@ -32,6 +35,7 @@ type globalFlags struct {
 	verbose     int
 	noTrack     bool
 	noCache     bool
+	noStderr    bool
 	showHelp    bool
 	showVersion bool
 }
@@ -57,6 +61,8 @@ flags:
 			f.noTrack = true
 		case "--no-cache":
 			f.noCache = true
+		case "--no-stderr":
+			f.noStderr = true
 		case "--version":
 			f.showVersion = true
 		case "--help", "-h":
@@ -194,6 +200,10 @@ func main() {
 		}
 	}
 
+	// With `| head`, the reader may go away before tok finishes printing. Ignoring SIGPIPE
+	// turns that into a write error tok can shrug off, so the run is still recorded.
+	signal.Ignore(syscall.SIGPIPE)
+	run.DropStderr = flags.noStderr
 	run.CleanOldTeeFiles()
 	cfg := config.Load()
 	if cfg.Filters.UltraCompact {
@@ -206,7 +216,7 @@ func main() {
 
 	// Excluded commands run raw and untouched.
 	for _, ex := range cfg.ExcludeCommands {
-		if ex == command {
+		if ex == registry.ProgramName(command) {
 			r := run.Run(command, cmdArgs)
 			if r.Stdout != "" {
 				fmt.Print(r.Stdout)
@@ -218,6 +228,7 @@ func main() {
 		}
 	}
 
+	command, cmdArgs = resolveLauncher(command, cmdArgs)
 	handler, isHandler, plain, plainExit := dispatch(db, cfg, flags, command, cmdArgs)
 
 	if !isHandler {
@@ -520,6 +531,102 @@ func kwargFloat(args []string, name string) float64 {
 	return 0
 }
 
+var (
+	jsLaunchable = map[string]bool{"tsc": true, "jest": true, "vitest": true, "mocha": true, "eslint": true,
+		"prettier": true, "biome": true, "prisma": true, "playwright": true, "next": true}
+	pyLaunchable = map[string]bool{"pytest": true, "ruff": true, "pip": true}
+	rbLaunchable = map[string]bool{"rspec": true, "rubocop": true, "rake": true}
+	pythonRe     = regexp.MustCompile(`^(?:python[0-9.]*|py)$`)
+)
+
+// resolveLauncher finds the tool behind a launcher so the tool's own handler runs: a path to
+// the program (/mingw64/bin/git), npx / bunx / pnpm / yarn / npm exec in front of a JS tool,
+// python -m in front of a Python module, uv / poetry / pipenv / pdm / hatch run, uvx, and
+// bundle exec. It registers the argv that starts the tool with run.SetLauncher and returns
+// the tool's name and arguments. Anything else comes back unchanged.
+func resolveLauncher(command string, args []string) (string, []string) {
+	argv := append([]string{command}, args...)
+	at := func(k int) string {
+		if k < len(argv) {
+			return argv[k]
+		}
+		return ""
+	}
+	// pyTool returns the index of a Python tool named at k, directly or as `python -m tool`.
+	pyTool := func(k int) int {
+		if pyLaunchable[at(k)] {
+			return k
+		}
+		if pythonRe.MatchString(registry.ProgramName(at(k))) && at(k+1) == "-m" && pyLaunchable[at(k+2)] {
+			return k + 2
+		}
+		return -1
+	}
+	runnerFlag := func(a string) bool {
+		switch a {
+		case "-y", "--yes", "-q", "--quiet", "--no-install", "--":
+			return true
+		}
+		return false
+	}
+
+	i := 0
+	for {
+		next := -1
+		switch name := registry.ProgramName(argv[i]); {
+		case name == "npx" || name == "bunx":
+			j := i + 1
+			for runnerFlag(at(j)) {
+				j++
+			}
+			if jsLaunchable[at(j)] {
+				next = j
+			}
+		case name == "pnpm" || name == "yarn":
+			j := i + 1
+			if at(j) == "exec" || at(j) == "dlx" {
+				j++
+			}
+			if jsLaunchable[at(j)] {
+				next = j
+			}
+		case name == "npm":
+			if at(i+1) == "exec" || at(i+1) == "x" {
+				j := i + 2
+				for runnerFlag(at(j)) {
+					j++
+				}
+				if jsLaunchable[at(j)] {
+					next = j
+				}
+			}
+		case pythonRe.MatchString(name):
+			if at(i+1) == "-m" && pyLaunchable[at(i+2)] {
+				next = i + 2
+			}
+		case name == "uv" || name == "poetry" || name == "pipenv" || name == "pdm" || name == "hatch":
+			if at(i+1) == "run" {
+				next = pyTool(i + 2)
+			}
+		case name == "uvx":
+			next = pyTool(i + 1)
+		case name == "bundle":
+			if at(i+1) == "exec" && rbLaunchable[at(i+2)] {
+				next = i + 2
+			}
+		}
+		if next < 0 {
+			break
+		}
+		i = next
+	}
+	tool := registry.ProgramName(argv[i])
+	if i > 0 || tool != argv[i] {
+		run.SetLauncher(tool, argv[:i+1])
+	}
+	return tool, argv[i+1:]
+}
+
 // neverBigger returns the raw output whenever the compressed form came out longer: a summary
 // that costs more tokens than what the command printed defeats the purpose.
 func neverBigger(filtered, raw string) string {
@@ -559,7 +666,8 @@ GLOBAL FLAGS (put them before the command; flags after it go to the command)
   -u, --ultra-compact     Maximum compression (icons + single-line)
   -v, -vv, -vvv           Verbose output (filter info, raw, debug)
   --no-track              Skip the local savings write for this invocation
-  --no-cache              Bypass the output cache; always emit full output
+  --no-cache              Bypass the output cache
+  --no-stderr             Discard the command's stderr (what 2>/dev/null becomes); always emit full output
   --version               Print version and exit
   --help                  Print this help and exit
 
