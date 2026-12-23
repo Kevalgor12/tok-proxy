@@ -70,7 +70,9 @@ func ChmodIfPosix(p string, mode os.FileMode) {
 func AppendErrorLog(scope string, err error) {
 	defer func() { _ = recover() }()
 	EnsureDir(DataDir())
-	f, e := os.OpenFile(filepath.Join(DataDir(), "errors.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	path := filepath.Join(DataDir(), "errors.log")
+	RotateIfLarge(path, 1<<20)
+	f, e := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if e != nil {
 		return
 	}

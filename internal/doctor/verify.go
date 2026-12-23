@@ -91,6 +91,9 @@ func RunVerify(s *store.Store) string {
 		if t.registered != nil && !*t.registered {
 			lines = append(lines, "         WARN: hook script exists but not registered with the AI tool - re-run tok init")
 		}
+		if t.note != "" {
+			lines = append(lines, "         WARN: "+t.note)
+		}
 		switch t.hookProbe {
 		case "pass":
 			lines = append(lines, "         Probe:   PASS (hook produced expected rewrite)")

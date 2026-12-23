@@ -48,8 +48,24 @@ func TestDoctorAndVerify(t *testing.T) {
 		}
 	}
 
+	if !strings.Contains(doc, "WARN  Claude Code session hook") {
+		t.Errorf("doctor should flag the missing session hook:\n%s", doc)
+	}
+	if strings.Contains(doc, "Hook debug log") {
+		t.Errorf("no debug warning expected without the flag file:\n%s", doc)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("TOK_HOME"), "hook-debug"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if doc := RunDoctor(s, cfg); !strings.Contains(doc, "WARN  Hook debug log") || !strings.Contains(doc, "hook-debug to turn it off") {
+		t.Errorf("doctor should warn while hook tracing is on:\n%s", doc)
+	}
+
 	ver := RunVerify(s)
 	if !strings.Contains(ver, "Hook status") || !strings.Contains(ver, "Claude Code") || !strings.Contains(ver, "Probe:   PASS") {
 		t.Errorf("verify = %q", ver)
+	}
+	if !strings.Contains(ver, "session hook missing") {
+		t.Errorf("verify should note the missing session hook:\n%s", ver)
 	}
 }

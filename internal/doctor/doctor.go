@@ -37,6 +37,9 @@ func RunDoctor(s *store.Store, cfg config.Config) string {
 	checks = append(checks, checkDatabase(s))
 	checks = append(checks, checkConfig(cfg))
 	checks = append(checks, checkCache(s, cfg))
+	if c, ok := checkHookDebug(); ok {
+		checks = append(checks, c)
+	}
 	checks = append(checks, checkClaudeHook()...)
 	checks = append(checks, checkCursorHook())
 
@@ -182,6 +185,23 @@ func checkCache(s *store.Store, cfg config.Config) check {
 	}
 	st := s.CacheStats()
 	return check{"ok", "Output cache", fmt.Sprintf("enabled - %d entries, %d hits served as markers", st.Entries, st.Hits), ""}
+}
+
+// checkHookDebug warns while hook tracing is switched on: it writes a line to hook.log on
+// every hook call, which is only meant for diagnosing a hook that seems not to fire.
+func checkHookDebug() (check, bool) {
+	flag := filepath.Join(util.DataDir(), "hook-debug")
+	if !util.FileExists(flag) {
+		return check{}, false
+	}
+	size := int64(0)
+	for _, name := range []string{"hook.log", "hook.log.1"} {
+		if info, err := os.Stat(filepath.Join(util.DataDir(), name)); err == nil {
+			size += info.Size()
+		}
+	}
+	return check{"warn", "Hook debug log", fmt.Sprintf("tracing is on: every hook call adds a line to hook.log (%s so far)", util.FormatBytes(int(size))),
+		"delete " + flag + " to turn it off"}, true
 }
 
 func checkClaudeHook() []check {

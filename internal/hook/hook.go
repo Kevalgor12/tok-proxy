@@ -44,12 +44,21 @@ func DebugLog(payload string, rewrote bool) {
 	if i := strings.IndexAny(prog, " \t\n"); i >= 0 {
 		prog = prog[:i]
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "hook.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	appendDebugLine(dir, fmt.Sprintf("%s tool=%s rewrote=%v prog=%s", util.NowIso(), tool, rewrote, prog))
+}
+
+// hookLogMaxBytes caps hook.log: past it, the log moves to hook.log.1 and starts over.
+const hookLogMaxBytes = 1 << 20
+
+func appendDebugLine(dir, line string) {
+	path := filepath.Join(dir, "hook.log")
+	util.RotateIfLarge(path, hookLogMaxBytes)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s tool=%s rewrote=%v prog=%s\n", util.NowIso(), tool, rewrote, prog)
+	fmt.Fprintln(f, line)
 }
 
 // DebugLogAgent is the guard/overwrite-hook counterpart to DebugLog for the non-Claude IDEs
@@ -84,12 +93,7 @@ func DebugLogAgent(agent, payload string, acted bool) {
 	if i := strings.IndexAny(prog, " \t\n"); i >= 0 {
 		prog = prog[:i]
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "hook.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	fmt.Fprintf(f, "%s tool=%s acted=%v prog=%s\n", util.NowIso(), agent, acted, prog)
+	appendDebugLine(dir, fmt.Sprintf("%s tool=%s acted=%v prog=%s", util.NowIso(), agent, acted, prog))
 }
 
 // BuildClaudeHookOutput returns the JSON to print for a PreToolUse payload, and whether
