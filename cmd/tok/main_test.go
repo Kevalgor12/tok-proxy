@@ -47,6 +47,42 @@ func TestParseGlobalFlags(t *testing.T) {
 	}
 }
 
+func TestParseWindowFlags(t *testing.T) {
+	cases := []struct {
+		in, rest   string
+		head, tail int
+		bad        bool
+	}{
+		{in: "--head 20 grep -rn x .", rest: "grep -rn x .", head: 20},
+		{in: "--no-stderr --head=5 rg x", rest: "rg x", head: 5},
+		{in: "--tail 3 grep x f", rest: "grep x f", tail: 3},
+		{in: "--heading grep x", rest: "--heading grep x"}, // not a tok flag
+		{in: "grep --head 5 x", rest: "grep --head 5 x"},   // grep's own argument
+		{in: "--head 0 grep x", bad: true},
+		{in: "--head grep x", bad: true},
+		{in: "--tail=-2 grep x", bad: true},
+		{in: "--head", bad: true},
+	}
+	for _, c := range cases {
+		f, rest := parseGlobalFlags(strings.Fields(c.in))
+		if c.bad {
+			if f.flagErr == "" {
+				t.Errorf("parseGlobalFlags(%q) accepted a bad count: %+v", c.in, f)
+			}
+			continue
+		}
+		if f.flagErr != "" || f.head != c.head || f.tail != c.tail || strings.Join(rest, " ") != c.rest {
+			t.Errorf("parseGlobalFlags(%q) = %+v, rest %v", c.in, f, rest)
+		}
+	}
+	if got := windowArgs(globalFlags{tail: 4}); strings.Join(got, " ") != "--tail 4" {
+		t.Errorf("windowArgs = %v", got)
+	}
+	if got := windowArgs(globalFlags{}); got != nil {
+		t.Errorf("windowArgs without a window = %v", got)
+	}
+}
+
 func TestKwargHelpers(t *testing.T) {
 	args := []string{"--model", "opus", "--export=csv", "stats"}
 	if v, ok := getKwarg(args, "model"); !ok || v != "opus" {

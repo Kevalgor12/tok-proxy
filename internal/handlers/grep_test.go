@@ -2,8 +2,14 @@ package handlers
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Kevalgor12/tok-proxy/internal/config"
+	"github.com/Kevalgor12/tok-proxy/internal/run"
 )
 
 func TestGrepPassthrough(t *testing.T) {
@@ -79,5 +85,76 @@ func TestGroupGrepMatchesCaps(t *testing.T) {
 	long := groupGrepMatches("a.go:1:"+strings.Repeat("x", 500), false, 100)
 	if !strings.Contains(long, "+340 chars") {
 		t.Errorf("long line not clipped: %q", long)
+	}
+}
+
+// Under a head or tail pipe every match is one line, and a file's path is on its first line.
+func TestGrepLines(t *testing.T) {
+	raw := "src/a.go:12:    func A() {\n" +
+		"src/a.go:15:\treturn A\n" +
+		"src/b.go:3:func B() {}\n" +
+		"Binary file src/c.bin matches\n" +
+		"src/b.go:9:" + strings.Repeat("x", 300) + "\n"
+	got := strings.Split(grepLines(raw), "\n")
+	want := []string{
+		"src/a.go:12: func A() {",
+		"  15: return A",
+		"src/b.go:3: func B() {}",
+		"Binary file src/c.bin matches",
+		"src/b.go:9: " + strings.Repeat("x", 160) + " ...[+140 chars]",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(got), len(want), strings.Join(got, "\n"))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// A grep stopped by --head keeps the first lines with a path on top, reports success, and
+// keeps its stderr apart so the pipe after tok cuts only matches.
+func TestHandleGrepWindow(t *testing.T) {
+	if _, err := exec.LookPath("grep"); err != nil {
+		t.Skip("grep not installed")
+	}
+	t.Setenv("TOK_HOME", t.TempDir())
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.txt")
+	var b strings.Builder
+	for i := 1; i <= 5000; i++ {
+		fmt.Fprintf(&b, "match %d\n", i)
+	}
+	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	defer func() { run.HeadLines, run.TailLines = 0, 0 }()
+
+	run.HeadLines = 3
+	r := HandleGrep("grep", []string{"match", file}, false, cfg)
+	lines := strings.Split(r.Filtered, "\n")
+	if r.Exit != 0 || len(lines) != 3 || !strings.HasSuffix(lines[0], "a.txt:1: match 1") || lines[2] != "  3: match 3" {
+		t.Errorf("head result = %+v", r)
+	}
+
+	missing := filepath.Join(dir, "missing.txt")
+	r = HandleGrep("grep", []string{"match", missing, file}, false, cfg)
+	if r.Stderr == "" || strings.Contains(r.Filtered, "missing") || strings.Contains(r.Raw, "missing") {
+		t.Errorf("stderr went into the output: %+v", r)
+	}
+
+	run.HeadLines, run.TailLines = 0, 2
+	r = HandleGrep("grep", []string{"match", file}, false, cfg)
+	lines = strings.Split(r.Filtered, "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], "a.txt:4999: match 4999") || lines[1] != "  5000: match 5000" {
+		t.Errorf("tail result = %q", r.Filtered)
+	}
+
+	run.TailLines = 0
+	run.HeadLines = 5
+	if r := HandleGrep("grep", []string{"nothing-here", file}, false, cfg); r.Filtered != "0 matches" || r.Exit != 1 {
+		t.Errorf("no-match result = %+v", r)
 	}
 }

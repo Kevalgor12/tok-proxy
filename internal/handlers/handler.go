@@ -17,6 +17,10 @@ type Result struct {
 	Raw      string
 	CmdType  string
 	ExecMs   int
+	// Stderr, when set, is the command's stderr, kept out of Raw and Filtered and printed as
+	// is on tok's own stderr. It is used when a pipe after tok cuts tok's output by lines:
+	// without tok the command's stderr would not pass through that pipe either.
+	Stderr string
 }
 
 // combined joins stdout and stderr the way the handlers treat their "raw" input.

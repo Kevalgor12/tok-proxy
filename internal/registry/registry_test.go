@@ -71,8 +71,27 @@ func TestRewriteCommand(t *testing.T) {
 
 		// Listings that `| head` would stop early run in full behind tok, so leave them.
 		{"find . -name '*.go' | head -5", "none", ""},
-		{"grep -rn TODO . | head", "none", ""},
+		{"curl -s https://example.com | head -20", "none", ""},
 		{"find . -name '*.go' | tail -5", "allow", "tok find . -name '*.go' | tail -5"},
+
+		// grep and rg get the pipe's line count, so tok keeps the same matches and stops the
+		// search where head would. Anything tok can't reproduce exactly is left alone.
+		{"grep -rn TODO . | head", "allow", "tok --head 10 grep -rn TODO . | head"},
+		{"grep -rn TODO . | head -20", "allow", "tok --head 20 grep -rn TODO . | head -20"},
+		{"grep -rn TODO . | head -n 30", "allow", "tok --head 30 grep -rn TODO . | head -n 30"},
+		{"grep -rn TODO . | head --lines=5", "allow", "tok --head 5 grep -rn TODO . | head --lines=5"},
+		{"rg TODO src | head -5", "allow", "tok --head 5 rg TODO src | head -5"},
+		{"grep -rn TODO . 2>/dev/null | head -20", "allow", "tok --no-stderr --head 20 grep -rn TODO . 2>/dev/null | head -20"},
+		{"grep -rn TODO . | cat | head -3", "allow", "tok --head 3 grep -rn TODO . | cat | head -3"},
+		{"grep -rn TODO . | tail -5", "allow", "tok --tail 5 grep -rn TODO . | tail -5"},
+		{"grep -rn TODO . | tail", "allow", "tok --tail 10 grep -rn TODO . | tail"},
+		{"grep -rn TODO . | cat", "allow", "tok grep -rn TODO . | cat"},
+		{"grep -rn TODO . | head -c 100", "none", ""},
+		{"grep -rn TODO . | tail -n +5", "none", ""},
+		{"grep -rn TODO . | tail -c 100", "none", ""},
+		{"grep -rn TODO . | head -n -5", "none", ""},
+		{"grep -rn TODO . | head -20 | tail -5", "none", ""},
+		{"grep -rn TODO . | head -0", "none", ""},
 
 		// Other pipes, redirects, and substitutions stay untouched.
 		{"git status | grep modified", "none", ""},

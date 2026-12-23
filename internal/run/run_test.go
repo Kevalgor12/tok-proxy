@@ -105,3 +105,92 @@ func TestCleanOldTeeFilesKeepsNewest(t *testing.T) {
 		t.Error("a file older than a day should be removed")
 	}
 }
+
+func TestLineLimit(t *testing.T) {
+	var out strings.Builder
+	stops := 0
+	l := &lineLimit{w: &out, max: 3, stop: func() { stops++ }}
+	for _, chunk := range []string{"a\nb", "\nc\nd\n", "e\n", "f\n"} {
+		if n, err := l.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", chunk, n, err)
+		}
+	}
+	if out.String() != "a\nb\nc\n" || !l.reached || stops != 1 {
+		t.Errorf("out = %q, reached = %v, stops = %d", out.String(), l.reached, stops)
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	cases := []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"a\nb\nc\n", 2, "b\nc\n"},
+		{"a\nb\nc", 2, "b\nc"},
+		{"a\nb\nc\n", 1, "c\n"},
+		{"a\n", 5, "a\n"},
+		{"", 3, ""},
+		{"\n\n\n", 2, "\n\n"},
+		{"a\r\nb\r\n", 1, "b\r\n"},
+	}
+	for _, c := range cases {
+		if got := lastLines(c.in, c.n); got != c.want {
+			t.Errorf("lastLines(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+}
+
+// TestHelperWriter is not a test of its own: the tests below run the test binary with
+// TOK_TEST_WRITER set, as a command that prints numbered lines until it is stopped or,
+// failing that, gives up after a few seconds.
+func TestHelperWriter(t *testing.T) {
+	if os.Getenv("TOK_TEST_WRITER") == "" {
+		t.Skip("helper process")
+	}
+	limit := time.Now().Add(8 * time.Second)
+	if os.Getenv("TOK_TEST_WRITER") == "short" {
+		fmt.Print("line 1\nline 2\n")
+		os.Exit(0)
+	}
+	for i := 1; time.Now().Before(limit); i++ {
+		fmt.Printf("line %d\n", i)
+	}
+	os.Exit(0)
+}
+
+func runWriter(t *testing.T, mode string) Result {
+	t.Helper()
+	t.Setenv("TOK_HOME", t.TempDir())
+	t.Setenv("TOK_TEST_WRITER", mode)
+	return Run(os.Args[0], []string{"-test.run=^TestHelperWriter$"})
+}
+
+// With HeadLines set, the command is stopped once it has printed that many lines, and the
+// run reports success, as `cmd | head -N` does.
+func TestRunStopsAtHeadLines(t *testing.T) {
+	HeadLines = 3
+	defer func() { HeadLines = 0 }()
+	start := time.Now()
+	r := runWriter(t, "endless")
+	if r.Stdout != "line 1\nline 2\nline 3\n" || !r.Stopped || r.ExitCode != 0 {
+		t.Errorf("result = %+v", r)
+	}
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Errorf("the command ran for %v after the limit", elapsed)
+	}
+
+	// Output shorter than the limit is a normal, complete run.
+	r = runWriter(t, "short")
+	if r.Stdout != "line 1\nline 2\n" || r.Stopped || r.ExitCode != 0 {
+		t.Errorf("short result = %+v", r)
+	}
+}
+
+func TestRunTailLines(t *testing.T) {
+	TailLines = 1
+	defer func() { TailLines = 0 }()
+	if r := runWriter(t, "short"); r.Stdout != "line 2\n" || r.Stopped {
+		t.Errorf("result = %+v", r)
+	}
+}

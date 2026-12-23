@@ -21,6 +21,10 @@ const (
 // each path once, then its matched lines with indentation trimmed and long lines clipped.
 // Output modes that are not file:line:content (counts, file lists, context lines, quiet
 // mode) pass through as they are, capped. Errors are always shown, never "0 matches".
+//
+// Behind a `| head -N` or `| tail -N` (run.HeadLines or run.TailLines set), tok keeps the
+// same lines the pipe would, prints exactly one line per match so the pipe cuts nothing
+// tok printed, and sends the command's stderr to its own stderr, past the pipe.
 func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Result {
 	passthrough := grepPassthrough(tool, args)
 	useArgs := args
@@ -30,6 +34,11 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 	r := run.Run(tool, useArgs)
 	raw := combined(r)
 	cmdType := tool
+	window := run.HeadLines > 0 || run.TailLines > 0
+	errOut := ""
+	if window {
+		raw, errOut = r.Stdout, r.Stderr
+	}
 
 	var filtered string
 	switch {
@@ -38,8 +47,12 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 		if ultra {
 			filtered = "0"
 		}
+	case passthrough && window:
+		filtered = strings.TrimRight(util.StripAnsi(raw), "\n")
 	case passthrough:
 		filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
+	case window && !ultra:
+		filtered = grepLines(raw)
 	default:
 		filtered = groupGrepMatches(raw, ultra, cfg.Filters.Grep.MaxMatches)
 		if filtered == "" {
@@ -47,7 +60,33 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 			filtered = util.FocusLines(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines)
 		}
 	}
-	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: cmdType, ExecMs: r.ExecMs}
+	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: cmdType, ExecMs: r.ExecMs, Stderr: errOut}
+}
+
+// grepLines prints path:line:content matches one per line, in their order, for output that a
+// pipe after tok cuts by lines. A file's path is written on its first line only, and every
+// line stays a line, so whatever lines the pipe keeps, each match still shows its file:
+// the first line tok prints always carries a path.
+func grepLines(raw string) string {
+	var out []string
+	current := ""
+	for _, line := range strings.Split(strings.TrimRight(util.StripAnsi(raw), "\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		m := grepLineRe.FindStringSubmatch(line)
+		if m == nil {
+			out = append(out, line) // "Binary file x matches" and the like, kept in place
+			current = ""
+			continue
+		}
+		content := util.ClipLine(strings.TrimSpace(m[3]), grepClipLine)
+		if m[1] == current {
+			out = append(out, fmt.Sprintf("  %s: %s", m[2], content))
+			continue
+		}
+		current = m[1]
+		out = append(out, fmt.Sprintf("%s:%s: %s", m[1], m[2], content))
+	}
+	return strings.Join(out, "\n")
 }
 
 // grepValueFlags are the short options that take a value (the rest of the cluster or the next

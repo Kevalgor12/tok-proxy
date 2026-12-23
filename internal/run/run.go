@@ -6,6 +6,7 @@ package run
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,6 +28,7 @@ type Result struct {
 	Stderr   string
 	ExitCode int
 	ExecMs   int
+	Stopped  bool // HeadLines was reached and tok stopped the command
 }
 
 // launchers maps a tool name to the argv prefix that actually starts it: "jest" to
@@ -51,6 +53,12 @@ var DropStderr bool
 // as the one `timeout` sends. The output captured up to then is still returned.
 var Interrupted bool
 
+// HeadLines, when above zero, stops the command as soon as it has written that many lines to
+// stdout, which is what a following `| head -N` does to it. The lines up to then are kept,
+// Result.Stopped is set, and the exit code is 0, the status the shell reports for such a pipe.
+// TailLines, when above zero, keeps only the last that many lines of stdout, like `| tail -N`.
+var HeadLines, TailLines int
+
 // Run executes the command and captures stdout/stderr/exit code.
 func Run(cmd string, args []string) Result {
 	if p, ok := launchers[cmd]; ok {
@@ -60,6 +68,11 @@ func Run(cmd string, args []string) Result {
 	c := buildCmd(cmd, args)
 	var stdout, stderr strings.Builder
 	c.Stdout = &stdout
+	var head *lineLimit
+	if HeadLines > 0 {
+		head = &lineLimit{w: &stdout, max: HeadLines, stop: func() { _ = c.Process.Kill() }}
+		c.Stdout = head
+	}
 	if !DropStderr {
 		c.Stderr = &stderr
 	}
@@ -69,8 +82,9 @@ func Run(cmd string, args []string) Result {
 	err := runInterruptible(c)
 	execMs := int(time.Since(start).Milliseconds())
 
+	stopped := head != nil && head.reached
 	exitCode := 0
-	if err != nil {
+	if err != nil && !stopped {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			exitCode = ee.ExitCode()
@@ -85,7 +99,58 @@ func Run(cmd string, args []string) Result {
 			}
 		}
 	}
-	return Result{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs}
+	out := stdout.String()
+	if TailLines > 0 {
+		out = lastLines(out, TailLines)
+	}
+	return Result{Stdout: out, Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs, Stopped: stopped}
+}
+
+// lineLimit passes writes through until max lines have gone by, then calls stop once and
+// drops everything after. It runs on the goroutine that copies the command's stdout.
+type lineLimit struct {
+	w       io.Writer
+	max     int
+	lines   int
+	reached bool
+	stop    func()
+}
+
+func (l *lineLimit) Write(p []byte) (int, error) {
+	if l.reached {
+		return len(p), nil
+	}
+	for i, b := range p {
+		if b != '\n' {
+			continue
+		}
+		if l.lines++; l.lines == l.max {
+			_, _ = l.w.Write(p[:i+1])
+			l.reached = true
+			l.stop()
+			return len(p), nil
+		}
+	}
+	_, _ = l.w.Write(p)
+	return len(p), nil
+}
+
+// lastLines returns the last n lines of s. A final newline ends the last line rather than
+// starting an empty one, as with tail.
+func lastLines(s string, n int) string {
+	end := len(s)
+	if end > 0 && s[end-1] == '\n' {
+		end--
+	}
+	i := end
+	for count := 0; i > 0; i-- {
+		if s[i-1] == '\n' {
+			if count++; count == n {
+				break
+			}
+		}
+	}
+	return s[i:]
 }
 
 // runInterruptible runs c, and when tok is told to stop it keeps waiting for the command so

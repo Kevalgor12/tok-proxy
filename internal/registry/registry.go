@@ -72,6 +72,28 @@ var leaveAlone = []struct{ re, unless *regexp.Regexp }{
 // would run to completion first, so with a head pipe they are left alone.
 var headUnsafe = regexp.MustCompile(`^(?:find|grep|rg|ls|curl|wget|gh)(\s|$)`)
 
+// lineWindowed matches the tools tok can run behind a head or tail pipe: tok keeps the same
+// lines the pipe would (stopping the search early for head) and prints one line per match.
+var lineWindowed = regexp.MustCompile(`^(?:grep|rg)(\s|$)`)
+
+// lineWindow returns the tok flag for a line-windowed tool's pipe stages: --head N or
+// --tail N for one head or tail stage, with any cat stages around it, or "" for no cutting
+// stage. It refuses what tok can't reproduce exactly: a byte count, `tail -n +N`, or a
+// second cutting stage after the first.
+func lineWindow(stages []pipeStage) (string, bool) {
+	flag := ""
+	for _, st := range stages {
+		if st.name == "cat" {
+			continue
+		}
+		if flag != "" || st.lines <= 0 {
+			return "", false
+		}
+		flag = fmt.Sprintf("--%s %d ", st.name, st.lines)
+	}
+	return flag, true
+}
+
 // unsafeChars are the shell tokens that make a segment unsafe to wrap: a pipe or redirect
 // that isn't one of the safe suffixes, a subshell, expansion, background job, or newline.
 // (Sequential operators && || ; are handled by splitting.)
@@ -268,7 +290,15 @@ func rewriteSegment(seg string, opts Options) (string, string) {
 	if matched == nil || leftAlone(norm) {
 		return seg, "none"
 	}
-	if sfx.headFirst {
+	window := ""
+	switch {
+	case lineWindowed.MatchString(norm):
+		w, ok := lineWindow(sfx.stages)
+		if !ok {
+			return seg, "none"
+		}
+		window = w
+	case sfx.headFirst:
 		if headUnsafe.MatchString(norm) {
 			return seg, "none"
 		}
@@ -282,6 +312,7 @@ func rewriteSegment(seg string, opts Options) (string, string) {
 	if sfx.dropStderr {
 		flags += "--no-stderr "
 	}
+	flags += window
 	rewritten := prefix + "tok " + flags + program + rest + suffix
 	lead := seg[:len(seg)-len(strings.TrimLeft(seg, " \t"))]
 	trail := seg[len(strings.TrimRight(seg, " \t")):]
@@ -306,9 +337,17 @@ func leftAlone(norm string) bool {
 
 // suffixInfo describes the safe suffixes split off a segment.
 type suffixInfo struct {
-	headFirst  bool // the first pipe after the command is `head`
-	headLines  int  // lines that head keeps, 0 when it counts bytes or the count is unknown
-	dropStderr bool // the command's own stderr goes to /dev/null
+	headFirst  bool        // the first pipe after the command is `head`
+	headLines  int         // lines that head keeps, 0 when it counts bytes or the count is unknown
+	dropStderr bool        // the command's own stderr goes to /dev/null
+	stages     []pipeStage // the pipe stages, in order
+}
+
+// pipeStage is one safe pipe after a command. lines is the plain line count a head or tail
+// stage keeps, and 0 when it is anything else (bytes, +N, all but the last N).
+type pipeStage struct {
+	name  string
+	lines int
 }
 
 var (
@@ -332,15 +371,20 @@ func splitSafeSuffix(s string) (body, suffix string, info suffixInfo) {
 			if strings.TrimSpace(before) == "" || strings.HasSuffix(before, `\`) {
 				break
 			}
-			switch stage, args := body[loc[2]:loc[3]], body[loc[4]:loc[5]]; stage {
+			stage, args := body[loc[2]:loc[3]], body[loc[4]:loc[5]]
+			st := pipeStage{name: stage}
+			switch stage {
 			case "head":
 				info.headFirst, info.headLines = true, headCount(args)
 				if info.headLines < 0 {
 					info.headFirst = false // `head -n -5` reads everything, like tail
 				}
+				st.lines = max(info.headLines, 0)
 			case "tail":
 				info.headFirst = false
+				st.lines = tailCount(args)
 			}
+			info.stages = append([]pipeStage{st}, info.stages...)
 			// A redirect seen so far belonged to the stage just removed, not the command.
 			stderrNull = false
 			suffix = body[len(strings.TrimRight(before, " \t")):] + suffix
@@ -368,6 +412,26 @@ func splitSafeSuffix(s string) (body, suffix string, info suffixInfo) {
 
 // headCount returns the line count of a head stage: 10 by default, 0 when it counts bytes,
 // and -1 for the "all but the last N" form.
+// tailCount returns the lines `tail` keeps, or 0 when it counts bytes or starts at a line
+// (+N) instead of keeping the last lines.
+func tailCount(args string) int {
+	if strings.Contains(args, "-c") || strings.Contains(args, "--bytes") || strings.Contains(args, "+") ||
+		strings.Contains(args, "-n -") || strings.Contains(args, "-n-") || strings.Contains(args, "--lines=-") {
+		return 0
+	}
+	m := headLinesRe.FindStringSubmatch(args)
+	if m == nil {
+		return 10
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			n, _ := strconv.Atoi(g)
+			return n
+		}
+	}
+	return 10
+}
+
 func headCount(args string) int {
 	if strings.Contains(args, "-c") || strings.Contains(args, "--bytes") {
 		return 0

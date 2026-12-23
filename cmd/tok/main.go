@@ -36,6 +36,9 @@ type globalFlags struct {
 	noTrack     bool
 	noCache     bool
 	noStderr    bool
+	head        int // --head N: keep the first N lines, for a following `| head -N`
+	tail        int // --tail N: keep the last N lines, for a following `| tail -N`
+	flagErr     string
 	showHelp    bool
 	showVersion bool
 }
@@ -71,7 +74,24 @@ flags:
 			i++
 			break flags
 		default:
-			break flags
+			name, value, hasValue := strings.Cut(argv[i], "=")
+			if name != "--head" && name != "--tail" {
+				break flags
+			}
+			if !hasValue && i+1 < len(argv) {
+				i++
+				value = argv[i]
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n <= 0 {
+				f.flagErr = name + " needs a line count above zero"
+				break flags
+			}
+			if name == "--head" {
+				f.head = n
+			} else {
+				f.tail = n
+			}
 		}
 	}
 	rest := append([]string(nil), argv[i:]...)
@@ -138,6 +158,10 @@ func main() {
 	if flags.showVersion {
 		fmt.Printf("tok %s\n", constants.Version)
 		os.Exit(0)
+	}
+	if flags.flagErr != "" {
+		fmt.Fprintln(os.Stderr, "tok: "+flags.flagErr)
+		os.Exit(2)
 	}
 	if flags.showHelp || len(rest) == 0 {
 		fmt.Print(helpText())
@@ -209,6 +233,7 @@ func main() {
 	// turns that into a write error tok can shrug off, so the run is still recorded.
 	signal.Ignore(syscall.SIGPIPE)
 	run.DropStderr = flags.noStderr
+	run.HeadLines, run.TailLines = flags.head, flags.tail
 	run.CleanOldTeeFiles()
 	cfg := config.Load()
 	if cfg.Filters.UltraCompact {
@@ -234,6 +259,16 @@ func main() {
 	}
 
 	command, cmdArgs = resolveLauncher(command, cmdArgs)
+	if (flags.head > 0 || flags.tail > 0) && command != "grep" && command != "rg" {
+		// Other handlers summarize a whole run; a run cut short would make them report
+		// the wrong thing, like a passing test suite that never finished.
+		fmt.Fprintln(os.Stderr, "tok: --head and --tail work with grep and rg only")
+		os.Exit(2)
+	}
+	if flags.head > 0 && flags.tail > 0 {
+		fmt.Fprintln(os.Stderr, "tok: use --head or --tail, not both")
+		os.Exit(2)
+	}
 	handler, isHandler, plain, plainExit := dispatch(db, cfg, flags, command, cmdArgs)
 
 	if !isHandler {
@@ -260,16 +295,24 @@ func main() {
 	effective := filtered
 	if !flags.noCache && !config.ShouldSkipCache() {
 		cwd, _ := os.Getwd()
-		effective = cache.Consult(db, cfg, handler.CmdType, cmdArgs, cwd, filtered, handler.Exit).Output
+		effective = cache.Consult(db, cfg, handler.CmdType, append(windowArgs(flags), cmdArgs...), cwd, filtered, handler.Exit).Output
 	}
 
-	final := run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
+	// A pipe after tok cuts by lines, so an extra pointer line would push out a kept one, and
+	// a run cut short has no full output to save.
+	final := effective
+	if len(windowArgs(flags)) == 0 {
+		final = run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
+	}
 	printLine(final)
+	if handler.Stderr != "" {
+		fmt.Fprint(os.Stderr, handler.Stderr)
+	}
 
 	// Savings are the raw bytes minus everything tok printed, the tee pointer included. They
 	// are negative when tok made the output longer, and are recorded that way.
-	inBytes := len(handler.Raw)
-	outBytes := len(final)
+	inBytes := len(handler.Raw) + len(handler.Stderr)
+	outBytes := len(final) + len(handler.Stderr)
 	saved := inBytes - outBytes
 	pct := 0.0
 	if inBytes > 0 {
@@ -645,6 +688,18 @@ func resolveLauncher(command string, args []string) (string, []string) {
 	return tool, argv[i+1:]
 }
 
+// windowArgs returns the --head or --tail flag the run used, so the cache keeps a cut-down
+// run apart from a full one.
+func windowArgs(f globalFlags) []string {
+	switch {
+	case f.head > 0:
+		return []string{"--head", strconv.Itoa(f.head)}
+	case f.tail > 0:
+		return []string{"--tail", strconv.Itoa(f.tail)}
+	}
+	return nil
+}
+
 // neverBigger returns the raw output whenever the compressed form came out longer: a summary
 // that costs more tokens than what the command printed defeats the purpose.
 func neverBigger(filtered, raw string) string {
@@ -686,6 +741,8 @@ GLOBAL FLAGS (put them before the command; flags after it go to the command)
   --no-track              Skip the local savings write for this invocation
   --no-cache              Bypass the output cache
   --no-stderr             Discard the command's stderr (what 2>/dev/null becomes); always emit full output
+  --head N, --tail N      grep and rg only: keep the first or last N lines, for a following
+                          | head -N or | tail -N; --head stops the search there, like head
   --version               Print version and exit
   --help                  Print this help and exit
 
