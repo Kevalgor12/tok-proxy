@@ -35,28 +35,33 @@ Example with `git status`:
 ```
 Without tok
   assistant runs: git status
-  full output (about 2,000 tokens) goes to the model
+  the full output, with every heading and hint, goes to the model
 
 With tok
-  assistant runs: tok git status
+  the hook runs it as: tok git status
   tok runs the real git status on your machine
-  tok returns: "3 modified, 1 untracked" (about 15 tokens)
+  tok returns the branch and one short line per changed file:
+    ## main...origin/main
+     M src/app.ts
+    ?? notes.md
 ```
 
-tok always runs the real command and keeps its exit code. It only changes what the model sees.
+tok always runs the real command and keeps its exit code. It only changes what the model sees. When tok shortens a result it says so and saves the full output, which `tok show` prints. A failing command always keeps its error lines and the end of its output.
 
 Typical reductions:
 
 | Command | What tok returns | Reduction |
 |---|---|---|
-| git status, diff, log | change counts and stats | 90 to 97 percent |
-| jest, vitest, pytest | failures only, summary when green | 95 to 99 percent |
+| git status, diff, log | short status, changed lines, one line per commit | 50 to 95 percent |
+| jest, vitest, pytest, go test | failures with their messages, summary when green | 95 to 99 percent |
 | npm, pnpm, yarn install | installed count and new packages | 85 to 98 percent |
 | tsc, eslint, ruff | issues grouped by file and rule | 75 to 90 percent |
-| ls, cat, grep, find | tree view, code aware, grouped matches | 50 to 95 percent |
+| ls, cat, grep, find | compact listings, code aware, matched lines grouped by file | 50 to 90 percent |
 | docker, kubectl logs | repeated lines removed | 70 to 99 percent |
 
-tok also caches read-only commands. If the assistant runs the same `git status` or `cat` again and the result has not changed, tok returns a small "unchanged" marker instead of the whole output.
+tok also caches read-only commands. If the assistant runs the same `git status` or `cat` again and the result has not changed, tok returns a small "unchanged" marker instead of the whole output. The marker only points back at output the model can still see: from the same session, from the last 30 minutes, and never from before the conversation was compacted or cleared. Subagents start with a fresh context, so they always get the full output.
+
+The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `2>&1`, and `2>/dev/null` after the command, and leaves other pipes, `$(...)`, redirects, dev servers, and watch modes alone.
 
 ## Supported AI tools
 
@@ -75,7 +80,7 @@ tok works in two modes:
 | Gemini CLI | Guided |
 | Cline / Roo Code | Guided |
 
-`tok init` detects the tools you have installed and sets up each one for you.
+`tok init` detects the tools you have installed and sets up each one for you. For Claude Code it adds two hooks: one that rewrites Bash commands, and one at session start that lets tok tell sessions apart and notice when a conversation was compacted.
 
 ## Supported operating systems
 
@@ -190,11 +195,12 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 | `tok ruff / golangci-lint / rubocop <args>` | Diagnostics grouped by code |
 | `tok next build` | Build output, route table dropped |
 | `tok gh <pr, issue, run> ...` | GitHub CLI tables become counts |
-| `tok ls [path]` | Tree view, noise folders hidden |
+| `tok ls [path]` | Compact listing from your own ls |
+| `tok tree [path]` | Tree view, noise folders hidden |
 | `tok cat <file>` | Code-aware filtering |
-| `tok grep <pattern> [path]` | Matches grouped by file |
+| `tok grep / rg <pattern> [path]` | Matched lines grouped by file |
 | `tok find [args]` | Compact list |
-| `tok diff <a> <b>` | Stats only |
+| `tok diff <a> <b>` | Changed lines with one line of context |
 | `tok json <file>` | Keys and types only |
 | `tok smart <file>` | Short file summary |
 | `tok docker <args>` | Deduplicated, error focused |
@@ -208,12 +214,15 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 
 ### Flags
 
+Put flags before the command. Flags after the command name go to the command itself.
+
 | Flag | Effect |
 |---|---|
 | `-u`, `--ultra-compact` | Maximum compression |
 | `-v`, `-vv`, `-vvv` | Verbose, very verbose, debug |
 | `--no-track` | Do not record this run |
 | `--no-cache` | Bypass the output cache |
+| `--no-stderr` | Drop the command's stderr (what `2>/dev/null` becomes) |
 | `--version` | Print version and exit |
 | `--help` | Print help and exit |
 
@@ -232,8 +241,9 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 | `tok econ --daily / --weekly / --monthly` | Period breakdown |
 | `tok cache` | Output cache stats |
 | `tok cache --list / --clear` | List reused commands, or empty the cache |
+| `tok show [N] / --list` | Print a full output tok saved when it shortened a result |
 | `tok session` | Adoption per conversation |
-| `tok discover` | Commands that could be optimized |
+| `tok discover [--days N]` | Commands in recent Claude Code sessions that tok doesn't handle, by output size |
 | `tok doctor` | Full self-check |
 | `tok verify` | Hook status per tool |
 
@@ -260,7 +270,7 @@ These feed `tok stats` and `tok econ`.
 
 ## Configuration
 
-tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust compression limits, token pricing, which read-only commands to cache, and which folders to treat as noise. A missing or invalid config falls back to defaults, so tok never breaks on a bad file.
+tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust compression limits, token pricing, which read-only commands to cache and for how long (`cache.ttlMinutes`, 30 by default), and which folders to treat as noise. A missing or invalid config falls back to defaults, so tok never breaks on a bad file.
 
 Common environment variables:
 
@@ -282,7 +292,11 @@ tok records only:
 - byte and token counts, savings percentage, and run time
 - AI model names and token counts, and only if you run `tok usage ingest`
 
-tok never records command text or arguments, command output, file or folder names, usernames, or anything from your source code.
+When a command fails or tok shortens its output, tok keeps the full output in `~/.tok/tee` for up to a day (50 files at most), so you or the assistant can read it with `tok show`. Set `tee.mode` to `never` in the config to turn this off.
+
+`tok discover` reads your Claude Code transcripts on your machine and prints totals per command type. It stores nothing.
+
+Apart from those saved outputs, tok never records command text or arguments, command output, file or folder names, usernames, or anything from your source code.
 
 ## Uninstall
 

@@ -725,6 +725,7 @@ ANALYTICS COMMANDS
 
 INTERNAL (invoked by the AI tool's hook; not for direct use)
   hook claude | antigravity   Transparent rewrite hook: read payload on stdin, print JSON
+  hook session-start      Claude Code session start: tags the session for the output cache
   hook cursor | windsurf      Deny-and-retry guard for that IDE (--enforce only)
   rewrite "<cmd>"         Print rewritten command, exit 0/1/2/3 per registry
 

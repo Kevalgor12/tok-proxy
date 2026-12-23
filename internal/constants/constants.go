@@ -3,7 +3,7 @@
 package constants
 
 // Version is the tok release line.
-const Version = "0.4.5"
+const Version = "0.4.6"
 
 // Exit codes for `tok rewrite` - the stable contract the installed shell hook depends on.
 const (
