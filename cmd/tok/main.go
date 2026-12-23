@@ -322,7 +322,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "smart":
 		return h(handlers.HandleSmart(cmdArgs, u))
 	case "grep", "rg":
-		return h(handlers.HandleGrep(cmdArgs, u, cfg))
+		return h(handlers.HandleGrep(command, cmdArgs, u, cfg))
 	case "find":
 		return h(handlers.HandleFind(cmdArgs, u))
 	case "diff":

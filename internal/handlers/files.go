@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -91,117 +90,6 @@ func HandleJson(args []string, _ bool) Result {
 		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, CmdType: "json", ExecMs: since(start)}
 	}
 	return Result{Filtered: string(b), Exit: 0, Raw: raw, CmdType: "json", ExecMs: since(start)}
-}
-
-// ---- grep ------------------------------------------------------------------
-
-func HandleGrep(args []string, ultra bool, cfg config.Config) Result {
-	cmd := "grep"
-	if _, err := exec.LookPath("rg"); err == nil {
-		cmd = "rg"
-	}
-	useArgs := append([]string{}, args...)
-
-	// grep needs -H to print the filename even for a single-file target; without it the
-	// "file:line:content" grouping regex only sees "line:content" and reports 0 matches.
-	var positionals []string
-	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
-			positionals = append(positionals, a)
-		}
-	}
-	singleFileTargets := 0
-	if len(positionals) >= 2 {
-		for _, p := range positionals[1:] {
-			if fileExists(p) {
-				singleFileTargets++
-			}
-		}
-	}
-	looksLikeSingleFile := len(positionals) >= 2 && singleFileTargets == 1
-
-	if cmd == "grep" {
-		if !slices.Contains(useArgs, "-rn") && !slices.Contains(useArgs, "-n") {
-			useArgs = append([]string{"-rn"}, useArgs...)
-		}
-		if looksLikeSingleFile && !slices.Contains(useArgs, "-H") {
-			useArgs = append([]string{"-H"}, useArgs...)
-		}
-	}
-
-	r := run.Run(cmd, useArgs)
-	raw := combined(r)
-	filtered := groupByFile(raw, ultra, cfg.Filters.Grep.MaxMatches)
-	if filtered == "" {
-		if r.ExitCode == 0 {
-			filtered = "0 matches"
-		} else {
-			filtered = raw
-		}
-	}
-	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "grep", ExecMs: r.ExecMs}
-}
-
-var grepLineRe = regexp.MustCompile(`^(.+?):(\d+):`)
-
-func groupByFile(raw string, ultra bool, maxMatches int) string {
-	clean := util.StripAnsi(raw)
-	var fileOrder []string
-	byFile := map[string][]int{}
-	total := 0
-	for _, line := range strings.Split(clean, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		m := grepLineRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		total++
-		if _, ok := byFile[m[1]]; !ok {
-			fileOrder = append(fileOrder, m[1])
-		}
-		byFile[m[1]] = append(byFile[m[1]], atoi(m[2]))
-	}
-	if total == 0 {
-		if ultra {
-			return "0"
-		}
-		return "0 matches"
-	}
-
-	if ultra {
-		var parts []string
-		for _, file := range fileOrder {
-			short := file
-			if i := strings.LastIndexAny(file, `/\`); i >= 0 {
-				short = file[i+1:]
-			}
-			parts = append(parts, fmt.Sprintf("%s:%d", short, len(byFile[file])))
-		}
-		return strings.Join(limit(parts, 8), " ")
-	}
-
-	var out []string
-	shown := 0
-	for _, file := range fileOrder {
-		ls := byFile[file]
-		if shown+len(ls) > maxMatches {
-			out = append(out, fmt.Sprintf("[+%d more matches]", total-shown))
-			break
-		}
-		var lnums []string
-		for _, n := range limit(ls, 10) {
-			lnums = append(lnums, fmt.Sprintf("L%d", n))
-		}
-		more := ""
-		if len(ls) > 10 {
-			more = fmt.Sprintf(", +%d more", len(ls)-10)
-		}
-		out = append(out, fmt.Sprintf("%s: %d %s (%s%s)", file, len(ls), plural(len(ls), "match", "matches"), strings.Join(lnums, ", "), more))
-		shown += len(ls)
-	}
-	return strings.Join(out, "\n")
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

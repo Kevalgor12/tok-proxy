@@ -49,13 +49,19 @@ func TestGroupTscErrors(t *testing.T) {
 	}
 }
 
-func TestGroupByFile(t *testing.T) {
-	got := groupByFile("a.go:3:foo\na.go:9:foo\nb.go:1:foo\n", false, 100)
-	if !strings.Contains(got, "a.go: 2 matches") || !strings.Contains(got, "L3, L9") {
-		t.Errorf("grep = %q", got)
+func TestGroupGrepMatches(t *testing.T) {
+	raw := "src/a.go:3:\tfoo := 1\nsrc/a.go:9:\treturn foo\nb.go:1:foo()\nBinary file c.bin matches\n"
+	got := groupGrepMatches(raw, false, 100)
+	want := "src/a.go\n  3: foo := 1\n  9: return foo\nb.go\n  1: foo()\nBinary file c.bin matches"
+	if got != want {
+		t.Errorf("grouped =\n%s\nwant\n%s", got, want)
 	}
-	if s := groupByFile("", false, 100); s != "0 matches" {
-		t.Errorf("no matches = %q", s)
+	if s := groupGrepMatches("", false, 100); s != "" {
+		t.Errorf("no matches = %q, want empty so the caller shows raw output", s)
+	}
+	// Windows paths keep their drive colon.
+	if s := groupGrepMatches(`C:\repo\a.go:12:x`, false, 100); s != "C:\\repo\\a.go\n  12: x" {
+		t.Errorf("windows path = %q", s)
 	}
 }
 

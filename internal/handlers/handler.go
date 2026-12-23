@@ -19,10 +19,16 @@ type Result struct {
 
 // combined joins stdout and stderr the way the handlers treat their "raw" input.
 func combined(r run.Result) string {
-	if r.Stderr != "" {
+	switch {
+	case r.Stderr == "":
+		return r.Stdout
+	case r.Stdout == "":
+		return r.Stderr
+	case strings.HasSuffix(r.Stdout, "\n"):
+		return r.Stdout + r.Stderr
+	default:
 		return r.Stdout + "\n" + r.Stderr
 	}
-	return r.Stdout
 }
 
 // finalize applies the shared fallback: an empty filtered output becomes "ok" on success,
