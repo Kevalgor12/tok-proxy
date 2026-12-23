@@ -81,7 +81,13 @@ func AppendErrorLog(scope string, err error) {
 // NowIso returns the current UTC time as an ISO-8601 string with milliseconds, the format
 // used for every on-disk timestamp.
 func NowIso() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	return IsoAt(time.Now())
+}
+
+// IsoAt formats a time the way tok stores timestamps. All stored timestamps share this
+// format, so they sort and compare correctly as plain strings.
+func IsoAt(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000Z07:00")
 }
 
 // ShortHash is a stable 16-char content fingerprint used by the output cache.

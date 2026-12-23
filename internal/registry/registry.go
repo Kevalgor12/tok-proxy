@@ -114,7 +114,17 @@ func hasUnsafeToken(s string) bool {
 // segment is rewritten independently; segments with other pipes, redirects or subshells, or
 // commands tok doesn't know, are left exactly as they were. tok preserves every command's
 // exit code, so && / || / ; chaining behaves identically after the rewrite.
-func RewriteCommand(input string) Outcome {
+func RewriteCommand(input string) Outcome { return Rewrite(input, Options{}) }
+
+// Options adjust how a command is rewritten.
+type Options struct {
+	// NoCache adds --no-cache, for a caller that has not seen earlier output. A subagent
+	// starts with a fresh context, so "unchanged since last run" would tell it nothing.
+	NoCache bool
+}
+
+// Rewrite is RewriteCommand with options.
+func Rewrite(input string, opts Options) Outcome {
 	cmd := strings.TrimSpace(input)
 	if cmd == "" {
 		return Outcome{Kind: "none"}
@@ -126,7 +136,7 @@ func RewriteCommand(input string) Outcome {
 
 	anyRewritten, anyAsk := false, false
 	for i, seg := range segs {
-		rewritten, kind := rewriteSegment(seg)
+		rewritten, kind := rewriteSegment(seg, opts)
 		switch kind {
 		case "deny":
 			return Outcome{Kind: "deny"}
@@ -157,7 +167,7 @@ func RewriteCommand(input string) Outcome {
 // rewriteSegment rewrites one segment if tok handles its command and it is safe to wrap,
 // preserving the segment's surrounding whitespace. Returns the (possibly unchanged) segment
 // and the decision: "allow" / "ask" / "deny" when a rule matched, "none" otherwise.
-func rewriteSegment(seg string) (string, string) {
+func rewriteSegment(seg string, opts Options) (string, string) {
 	trimmed := strings.TrimSpace(seg)
 	if trimmed == "" {
 		return seg, "none"
@@ -192,8 +202,11 @@ func rewriteSegment(seg string) (string, string) {
 	}
 
 	flags := ""
+	if opts.NoCache {
+		flags += "--no-cache "
+	}
 	if sfx.dropStderr {
-		flags = "--no-stderr "
+		flags += "--no-stderr "
 	}
 	rewritten := prefix + "tok " + flags + program + rest + suffix
 	lead := seg[:len(seg)-len(strings.TrimLeft(seg, " \t"))]

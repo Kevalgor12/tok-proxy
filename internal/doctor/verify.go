@@ -36,10 +36,14 @@ func RunVerify(s *store.Store) string {
 	claudeHome := filepath.Join(home(), ".claude")
 	if claudeCmd := hook.ReadRegisteredClaudeCommand(); claudeCmd != "" {
 		pass, _, _ := hook.ProbeClaudeHook()
-		tools = append(tools, toolStatus{
+		st := toolStatus{
 			name: "Claude Code", installed: "yes", hookPath: claudeCmd,
 			registered: boolPtr(true), hookProbe: passFail(pass), mode: "transparent",
-		})
+		}
+		if hook.ReadRegisteredSessionStartCommand() == "" {
+			st.note = "session hook missing - run: tok init --claude"
+		}
+		tools = append(tools, st)
 	} else if util.FileExists(claudeHome) {
 		tools = append(tools, toolStatus{name: "Claude Code", installed: "no", mode: "transparent",
 			note: "detected but hook not registered - run: tok init --claude"})

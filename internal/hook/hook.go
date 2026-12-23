@@ -98,6 +98,7 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 	var obj struct {
 		ToolName  string         `json:"tool_name"`
 		ToolInput map[string]any `json:"tool_input"`
+		AgentID   string         `json:"agent_id"` // set only inside a subagent
 	}
 	if json.Unmarshal([]byte(payload), &obj) != nil {
 		return "", false
@@ -118,7 +119,9 @@ func BuildClaudeHookOutput(payload string) (string, bool) {
 		return "", false
 	}
 
-	outcome := registry.RewriteCommand(command)
+	// A subagent starts with a fresh context and has not seen what earlier commands printed,
+	// so its commands skip the output cache.
+	outcome := registry.Rewrite(command, registry.Options{NoCache: obj.AgentID != ""})
 	if outcome.Kind != "allow" && outcome.Kind != "ask" {
 		return "", false // none / deny leaves the command untouched
 	}
@@ -176,6 +179,48 @@ func ResolveTokInvocation() string {
 
 // ClaudeHookCommand is the command string registered in settings.json.
 func ClaudeHookCommand() string { return ResolveTokInvocation() + " hook claude" }
+
+// ClaudeSessionStartCommand is the SessionStart hook: it tags each session's commands and
+// notes compactions, so cache markers never point at output the model no longer has.
+func ClaudeSessionStartCommand() string { return ResolveTokInvocation() + " hook session-start" }
+
+var sessionStartCmdRe = regexp.MustCompile(`\bhook\s+session-start\b`)
+
+// IsSessionStartCommand reports whether a hook command is tok's SessionStart hook.
+func IsSessionStartCommand(cmd string) bool { return sessionStartCmdRe.MatchString(cmd) }
+
+// ReadRegisteredSessionStartCommand returns tok's SessionStart hook command from
+// ~/.claude/settings.json, or "" when it isn't registered.
+func ReadRegisteredSessionStartCommand() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	raw, ok := util.ReadFileIfExists(filepath.Join(home, ".claude", "settings.json"))
+	if !ok {
+		return ""
+	}
+	var cfg struct {
+		Hooks struct {
+			SessionStart []struct {
+				Hooks []struct {
+					Command string `json:"command"`
+				} `json:"hooks"`
+			} `json:"SessionStart"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal([]byte(raw), &cfg) != nil {
+		return ""
+	}
+	for _, entry := range cfg.Hooks.SessionStart {
+		for _, h := range entry.Hooks {
+			if IsSessionStartCommand(h.Command) {
+				return h.Command
+			}
+		}
+	}
+	return ""
+}
 
 func shellPath(p string) string {
 	s := strings.ReplaceAll(p, `\`, "/")

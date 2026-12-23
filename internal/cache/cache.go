@@ -7,9 +7,12 @@ package cache
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
@@ -49,17 +52,21 @@ func IsCacheable(cmdType string, cfg config.Config) bool {
 	return false
 }
 
-// CacheKey folds the command type, working directory, and args into a 24-char fingerprint so
-// the same command in two repos never collides.
-func CacheKey(cmdType string, args []string, cwd string) string {
+// CacheKey folds the command type, working directory, args, and agent session into a 24-char
+// fingerprint, so the same command in two repos, or in two sessions, never collides.
+func CacheKey(cmdType string, args []string, cwd, session string) string {
 	raw := cmdType + " " + cwd + " " + normalizeArgs(args)
+	if session != "" {
+		raw += " @" + session
+	}
 	sum := sha1.Sum([]byte(raw))
 	return hex.EncodeToString(sum[:])[:24]
 }
 
-// Consult is called after a command has run. On an identical repeat it records the hit and
-// returns a compact marker; otherwise it stores the fresh fingerprint and returns the output
-// unchanged. Identity is decided on the FILTERED output - exactly what the model would see.
+// Consult is called after a command has run. On an identical repeat whose earlier output the
+// model can still see, it records the hit and returns a compact marker; otherwise it stores
+// the fresh fingerprint and returns the output unchanged. Identity is decided on the FILTERED
+// output - exactly what the model would see.
 func Consult(s *store.Store, cfg config.Config, cmdType string, args []string, cwd, filtered string, exitCode int) Decision {
 	miss := Decision{Output: filtered}
 	if !IsCacheable(cmdType, cfg) || exitCode != 0 {
@@ -70,47 +77,126 @@ func Consult(s *store.Store, cfg config.Config, cmdType string, args []string, c
 		return miss
 	}
 
-	key := CacheKey(cmdType, args, cwd)
+	session := Session()
+	key := CacheKey(cmdType, args, cwd, session)
 	outputHash := util.ShortHash(filtered)
-	now := util.NowIso()
+	now := time.Now()
+	nowIso := util.IsoAt(now)
 	existing, found := s.GetCacheEntry(key)
 
-	if found && existing.OutputHash == outputHash {
-		// Identical repeat: record it, then serve the marker only if it is actually smaller
-		// than the output it replaces (already-tiny results stay as-is).
-		s.BumpCacheHit(key, now)
-		marker := unchangedMarker(cmdType, existing, filteredBytes)
-		if len(marker) >= filteredBytes {
-			return miss
+	if found && existing.OutputHash == outputHash && stillInContext(s, cfg, existing, session, now) {
+		// Serve the marker only when it is actually smaller than the output it replaces
+		// (already-tiny results stay as they are).
+		if marker := unchangedMarker(cmdType, existing, filteredBytes); len(marker) < filteredBytes {
+			s.BumpCacheHit(key, nowIso)
+			return Decision{Output: marker, Hit: true, SavedBytes: filteredBytes - len(marker)}
 		}
-		return Decision{Output: marker, Hit: true, SavedBytes: filteredBytes - len(marker)}
 	}
 
-	firstSeen, hitCount := now, 0
-	if found {
-		firstSeen, hitCount = existing.FirstSeen, existing.HitCount
-	}
-	s.UpsertCacheEntry(store.CacheRow{
+	row := store.CacheRow{
 		CacheKey:      key,
 		CmdType:       cmdType,
 		OutputHash:    outputHash,
 		FilteredBytes: filteredBytes,
-		HitCount:      hitCount,
-		FirstSeen:     firstSeen,
-		LastSeen:      now,
-	})
-	s.PruneCache(cfg.Cache.MaxEntries)
+		FirstSeen:     nowIso,
+		LastSeen:      nowIso,
+		ShownAt:       nowIso,
+		Session:       session,
+	}
+	if found {
+		row.FirstSeen, row.HitCount = existing.FirstSeen, existing.HitCount
+	}
+	s.SaveCacheEntry(row, cfg.Cache.MaxEntries, ttlCutoff(cfg, now))
 	return miss
 }
 
+// stillInContext reports whether the full output a cache row points at is something the
+// model can still see: it was shown in this same session, after the conversation was last
+// compacted or cleared, and recently enough. The time limit also covers callers that carry
+// no session tag.
+func stillInContext(s *store.Store, cfg config.Config, row store.CacheRow, session string, now time.Time) bool {
+	if row.ShownAt == "" || row.Session != session {
+		return false
+	}
+	if cutoff := ttlCutoff(cfg, now); cutoff != "" && row.ShownAt < cutoff {
+		return false
+	}
+	if reset, ok := s.SessionReset(session); ok && row.ShownAt <= reset {
+		return false
+	}
+	return true
+}
+
+func ttlCutoff(cfg config.Config, now time.Time) string {
+	if cfg.Cache.TTLMinutes <= 0 {
+		return ""
+	}
+	return util.IsoAt(now.Add(-time.Duration(cfg.Cache.TTLMinutes) * time.Minute))
+}
+
+// Session returns the tag of the agent session a command runs in. tok's SessionStart hook
+// exports it to Claude Code's Bash commands as TOK_SESSION; other callers have none.
+func Session() string {
+	v := os.Getenv("TOK_SESSION")
+	if len(v) > 32 {
+		return ""
+	}
+	for _, r := range v {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return ""
+		}
+	}
+	return v
+}
+
+// SessionTag is the short form of an agent session id that tok stores.
+func SessionTag(sessionID string) string { return util.ShortHash(sessionID) }
+
+// HandleSessionStart handles Claude Code's SessionStart hook. It tags the session's later
+// Bash commands through CLAUDE_ENV_FILE, so a marker only points at output shown in the same
+// session, and it records compactions and clears, after which earlier output is no longer
+// in the model's context. It prints nothing: SessionStart output is added to that context.
+func HandleSessionStart(payload string, s *store.Store) {
+	var in struct {
+		SessionID string `json:"session_id"`
+		Source    string `json:"source"`
+	}
+	if json.Unmarshal([]byte(payload), &in) != nil || in.SessionID == "" {
+		return
+	}
+	tag := SessionTag(in.SessionID)
+	if envFile := os.Getenv("CLAUDE_ENV_FILE"); envFile != "" {
+		if err := appendLine(envFile, "export TOK_SESSION="+tag); err != nil {
+			util.AppendErrorLog("hook.session-start", err)
+		}
+	}
+	// A resumed conversation still holds its earlier output. A new, compacted, or cleared
+	// one does not, and commands without a session tag can't tell sessions apart either.
+	if in.Source != "resume" {
+		s.RecordSessionReset(tag, time.Now())
+	}
+}
+
+func appendLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func unchangedMarker(cmdType string, existing store.CacheRow, filteredBytes int) string {
-	times := existing.HitCount + 1
+	times := existing.Streak + 1
 	repeat := ""
 	if times > 1 {
 		repeat = fmt.Sprintf(" %d×", times)
 	}
-	return fmt.Sprintf("◇ unchanged%s (%s, %s) - ~%d tok saved; already in context. Prefix with `tok --no-cache` to see it again.",
-		repeat, cmdType, util.RelativeTime(existing.LastSeen), util.BytesToTokens(filteredBytes))
+	return fmt.Sprintf("◇ unchanged%s (%s, shown %s) - ~%d tok saved; already in context. Prefix with `tok --no-cache` to see it again.",
+		repeat, cmdType, util.RelativeTime(existing.ShownAt), util.BytesToTokens(filteredBytes))
 }
 
 // RunCache backs `tok cache`: inspect or clear the output cache.

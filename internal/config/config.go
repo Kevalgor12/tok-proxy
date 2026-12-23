@@ -71,6 +71,9 @@ type CacheConfig struct {
 	MaxEntries     int      `json:"maxEntries"`
 	MaxOutputBytes int      `json:"maxOutputBytes"`
 	Commands       []string `json:"commands"`
+	// TTLMinutes limits how long after the full output an "unchanged" marker may point back
+	// at it (0 means no limit). Older output is likely buried or gone from the model's view.
+	TTLMinutes int `json:"ttlMinutes"`
 }
 
 type Config struct {
@@ -104,6 +107,7 @@ func Defaults() Config {
 			Enabled:        true,
 			MaxEntries:     5000,
 			MaxOutputBytes: 65536,
+			TTLMinutes:     30,
 			// Only idempotent, read-only command types are cached; mutating commands
 			// (commit, push, install, build, test) are never served from cache.
 			Commands: []string{

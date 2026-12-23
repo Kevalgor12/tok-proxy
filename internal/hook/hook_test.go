@@ -18,6 +18,17 @@ func TestBuildClaudeHookOutputRewrites(t *testing.T) {
 	}
 }
 
+func TestBuildClaudeHookOutputSubagentSkipsCache(t *testing.T) {
+	out, ok := BuildClaudeHookOutput(`{"tool_name":"Bash","agent_id":"a1b2","tool_input":{"command":"git status"}}`)
+	if !ok || !strings.Contains(out, `"command":"tok --no-cache git status"`) {
+		t.Errorf("subagent command should skip the cache:\n%s", out)
+	}
+	out, _ = BuildClaudeHookOutput(`{"tool_name":"Bash","agent_type":"general-purpose","tool_input":{"command":"git status"}}`)
+	if strings.Contains(out, "--no-cache") {
+		t.Errorf("main agent command should use the cache:\n%s", out)
+	}
+}
+
 func TestBuildClaudeHookOutputPassThrough(t *testing.T) {
 	cases := map[string]string{
 		"non-Bash tool": `{"tool_name":"Read","tool_input":{"file":"x"}}`,

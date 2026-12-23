@@ -196,6 +196,10 @@ func checkClaudeHook() []check {
 		out = append(out, check{"fail", "Claude Code hook",
 			"Claude Code is present but the tok hook is NOT registered (it will never fire)", "tok init --claude"})
 	}
+	if registered != "" && hook.ReadRegisteredSessionStartCommand() == "" {
+		out = append(out, check{"warn", "Claude Code session hook",
+			"not registered, so cache markers can point at output lost to compaction or a new session", "tok init --claude"})
+	}
 	if registered != "" {
 		pass, rewrite, reason := hook.ProbeClaudeHook()
 		if pass {

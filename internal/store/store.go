@@ -5,6 +5,7 @@
 //	ai_usage.ndjson   append-only log of ingested AI token usage
 //	meta.json         small key/value bag (versions, timestamps)
 //	cache.json        output-cache index (unchanged-detection metadata, no payloads)
+//	sessions.json     when each agent session was last compacted or cleared
 //
 // Event logs are append-only (fast hot path); analytics read them back and aggregate.
 // meta/cache are tiny and rewritten atomically (temp file + rename).
@@ -16,7 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/constants"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
@@ -67,6 +70,11 @@ type CacheRow struct {
 	HitCount      int    `json:"hit_count"`
 	FirstSeen     string `json:"first_seen"`
 	LastSeen      string `json:"last_seen"`
+	// ShownAt is when the full output was last printed, Session the agent session it was
+	// printed to, and Streak how many markers have pointed back at it since then.
+	ShownAt string `json:"shown_at,omitempty"`
+	Session string `json:"session,omitempty"`
+	Streak  int    `json:"streak,omitempty"`
 }
 
 type Counts struct {
@@ -86,6 +94,7 @@ type Store struct {
 	aiUsageFile  string
 	metaFile     string
 	cacheFile    string
+	sessionsFile string
 
 	// Lazy in-memory caches; nil until first use (nil = not loaded).
 	meta   map[string]string
@@ -101,6 +110,7 @@ func newStore(dir string) *Store {
 		aiUsageFile:  filepath.Join(dir, "ai_usage.ndjson"),
 		metaFile:     filepath.Join(dir, "meta.json"),
 		cacheFile:    filepath.Join(dir, "cache.json"),
+		sessionsFile: filepath.Join(dir, "sessions.json"),
 	}
 }
 
@@ -222,8 +232,12 @@ func (s *Store) GetMeta(key string) (string, bool) {
 	return v, ok
 }
 
+// SetMeta stores a value. meta.json is only rewritten when the value actually changes.
 func (s *Store) SetMeta(key, value string) {
 	m := s.loadMeta()
+	if old, ok := m[key]; ok && old == value {
+		return
+	}
 	m[key] = value
 	writeJSONAtomic(s.metaFile, m)
 }
@@ -251,8 +265,63 @@ func (s *Store) GetCacheEntry(key string) (CacheRow, bool) {
 }
 
 func (s *Store) UpsertCacheEntry(row CacheRow) {
-	s.loadCache()[row.CacheKey] = row
+	s.SaveCacheEntry(row, 0, "")
+}
+
+// SaveCacheEntry stores a row and writes the cache once. Rows whose output was last shown
+// before cutoff can no longer produce a marker, so they are dropped, and so are the oldest
+// rows past maxEntries (0 means no limit). The hits of dropped rows are added to running
+// totals, which keeps the cache stats complete.
+func (s *Store) SaveCacheEntry(row CacheRow, maxEntries int, cutoff string) {
+	c := s.loadCache()
+	c[row.CacheKey] = row
+	var dropped []CacheRow
+	if cutoff != "" {
+		for k, e := range c {
+			if e.ShownAt < cutoff {
+				dropped = append(dropped, e)
+				delete(c, k)
+			}
+		}
+	}
+	if maxEntries > 0 && len(c) > maxEntries {
+		keys := make([]string, 0, len(c))
+		for k := range c {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return c[keys[i]].LastSeen < c[keys[j]].LastSeen })
+		for _, k := range keys[:len(c)-maxEntries] {
+			dropped = append(dropped, c[k])
+			delete(c, k)
+		}
+	}
 	s.saveCache()
+	s.retireHits(dropped)
+}
+
+const (
+	metaRetiredHits  = "cache_retired_hits"
+	metaRetiredSaved = "cache_retired_saved_bytes"
+)
+
+func (s *Store) retireHits(rows []CacheRow) {
+	hits, saved := 0, 0
+	for _, e := range rows {
+		hits += e.HitCount
+		saved += e.HitCount * e.FilteredBytes
+	}
+	if hits == 0 {
+		return
+	}
+	m := s.loadMeta()
+	m[metaRetiredHits] = strconv.Itoa(s.metaInt(metaRetiredHits) + hits)
+	m[metaRetiredSaved] = strconv.Itoa(s.metaInt(metaRetiredSaved) + saved)
+	writeJSONAtomic(s.metaFile, m)
+}
+
+func (s *Store) metaInt(key string) int {
+	n, _ := strconv.Atoi(s.loadMeta()[key])
+	return n
 }
 
 func (s *Store) BumpCacheHit(key, lastSeen string) {
@@ -262,19 +331,46 @@ func (s *Store) BumpCacheHit(key, lastSeen string) {
 		return
 	}
 	e.HitCount++
+	e.Streak++
 	e.LastSeen = lastSeen
 	c[key] = e // map values are copies in Go - write the mutated struct back
 	s.saveCache()
 }
 
 func (s *Store) CacheStats() CacheStatsResult {
-	var st CacheStatsResult
+	st := CacheStatsResult{Hits: s.metaInt(metaRetiredHits), SavedBytes: s.metaInt(metaRetiredSaved)}
 	for _, e := range s.loadCache() {
 		st.Entries++
 		st.Hits += e.HitCount
 		st.SavedBytes += e.HitCount * e.FilteredBytes
 	}
 	return st
+}
+
+// RecordSessionReset notes that an agent session's conversation was compacted or cleared,
+// so cache markers stop pointing at output shown before then. The "" entry holds the latest
+// reset of any session, for commands that carry no session tag.
+func (s *Store) RecordSessionReset(session string, at time.Time) {
+	m := map[string]string{}
+	readJSON(s.sessionsFile, &m)
+	stale := util.IsoAt(at.Add(-7 * 24 * time.Hour))
+	for k, v := range m {
+		if v < stale {
+			delete(m, k)
+		}
+	}
+	ts := util.IsoAt(at)
+	m[session] = ts
+	m[""] = ts
+	writeJSONAtomic(s.sessionsFile, m)
+}
+
+// SessionReset returns when a session's conversation was last compacted or cleared.
+func (s *Store) SessionReset(session string) (string, bool) {
+	m := map[string]string{}
+	readJSON(s.sessionsFile, &m)
+	v, ok := m[session]
+	return v, ok
 }
 
 func (s *Store) TopCacheEntries(limit int) []CacheRow {
@@ -295,28 +391,18 @@ func (s *Store) TopCacheEntries(limit int) []CacheRow {
 	return rows
 }
 
+// ClearCache empties the cache and resets its stats.
 func (s *Store) ClearCache() int {
 	n := len(s.loadCache())
 	s.cache = map[string]CacheRow{}
 	s.saveCache()
+	m := s.loadMeta()
+	if _, ok := m[metaRetiredHits]; ok {
+		delete(m, metaRetiredHits)
+		delete(m, metaRetiredSaved)
+		writeJSONAtomic(s.metaFile, m)
+	}
 	return n
-}
-
-// PruneCache bounds the cache by dropping the least-recently-seen entries past maxEntries.
-func (s *Store) PruneCache(maxEntries int) {
-	c := s.loadCache()
-	if len(c) <= maxEntries {
-		return
-	}
-	keys := make([]string, 0, len(c))
-	for k := range c {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return c[keys[i]].LastSeen < c[keys[j]].LastSeen })
-	for _, k := range keys[:len(c)-maxEntries] {
-		delete(c, k)
-	}
-	s.saveCache()
 }
 
 // ---- json helpers ----------------------------------------------------------

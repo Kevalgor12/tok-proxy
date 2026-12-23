@@ -160,11 +160,11 @@ func installClaudeCode() []installResult {
 	tryUnlink(filepath.Join(claudeDir, "hooks", "tok-rewrite.sh"))
 	tryUnlink(filepath.Join(claudeDir, "hooks", "tok-usage.sh"))
 
-	status := mergeClaudeSettings(settingsPath, hook.ClaudeHookCommand())
+	status := mergeClaudeSettings(settingsPath, hook.ClaudeHookCommand(), hook.ClaudeSessionStartCommand())
 	return []installResult{{tool: "Claude Code", status: status, detail: "v" + constants.Version, mode: "transparent"}}
 }
 
-func mergeClaudeSettings(settingsPath, hookCommand string) string {
+func mergeClaudeSettings(settingsPath, hookCommand, sessionCommand string) string {
 	settings := readJSONMap(settingsPath)
 	hooks := childMap(settings, "hooks")
 
@@ -185,6 +185,14 @@ func mergeClaudeSettings(settingsPath, hookCommand string) string {
 	inner, _ := bashEntry["hooks"].([]any)
 	inner, status := upsertHookCommand(inner, hookCommand)
 	bashEntry["hooks"] = inner
+
+	// SessionStart tags each session's commands and notes compactions for the output cache.
+	start, _ := hooks["SessionStart"].([]any)
+	start, changed := upsertSessionStartHook(start, sessionCommand)
+	hooks["SessionStart"] = start
+	if changed && status == "skipped" {
+		status = "updated"
+	}
 
 	// Strip any PostToolUse entry pointing at tok-usage.sh.
 	if post, ok := hooks["PostToolUse"].([]any); ok {
@@ -237,6 +245,49 @@ func upsertHookCommand(arr []any, hookCommand string) ([]any, string) {
 	return append(arr, map[string]any{"type": "command", "command": hookCommand}), "installed"
 }
 
+// upsertSessionStartHook makes sure exactly one SessionStart entry runs tok's hook, with the
+// current command. It reports whether anything changed.
+func upsertSessionStartHook(entries []any, command string) ([]any, bool) {
+	found, changed := false, false
+	var out []any
+	for _, e := range entries {
+		em, ok := e.(map[string]any)
+		if !ok {
+			out = append(out, e)
+			continue
+		}
+		inner, _ := em["hooks"].([]any)
+		var kept []any
+		for _, h := range inner {
+			hm, ok := h.(map[string]any)
+			if !ok || !hook.IsSessionStartCommand(str(hm["command"])) {
+				kept = append(kept, h)
+				continue
+			}
+			if found {
+				changed = true // a duplicate tok entry
+				continue
+			}
+			found = true
+			if str(hm["command"]) != command || str(hm["type"]) != "command" {
+				hm["type"], hm["command"] = "command", command
+				changed = true
+			}
+			kept = append(kept, hm)
+		}
+		if len(kept) == 0 && len(inner) > 0 {
+			continue // the entry only held duplicates of tok's hook
+		}
+		em["hooks"] = kept
+		out = append(out, em)
+	}
+	if !found {
+		out = append(out, map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}})
+		changed = true
+	}
+	return out, changed
+}
+
 func countOurs(arr []any, isOurs func(string) bool) int {
 	n := 0
 	for _, e := range arr {
@@ -281,7 +332,7 @@ func installCursor(enforce bool) installResult {
 func ensureClaudeHook() string {
 	claudeDir := filepath.Join(home(), ".claude")
 	util.EnsureDir(claudeDir)
-	return mergeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hook.ClaudeHookCommand())
+	return mergeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hook.ClaudeHookCommand(), hook.ClaudeSessionStartCommand())
 }
 
 // registerCursorGuard adds tok's beforeShellExecution deny-and-retry hook to Cursor's hooks.json
@@ -575,28 +626,41 @@ func removeFromClaudeSettings(p string) bool {
 		return false
 	}
 	drop := func(cmd string) bool {
-		return regexp.MustCompile(`tok-(rewrite|usage)\.sh`).MatchString(cmd) || reHookClaude.MatchString(cmd) || reTokRewrite.MatchString(cmd)
+		return regexp.MustCompile(`tok-(rewrite|usage)\.sh`).MatchString(cmd) || reHookClaude.MatchString(cmd) ||
+			reTokRewrite.MatchString(cmd) || hook.IsSessionStartCommand(cmd)
 	}
 	changed := false
-	for _, event := range []string{"PreToolUse", "PostToolUse"} {
+	for _, event := range []string{"PreToolUse", "PostToolUse", "SessionStart"} {
 		arr, ok := hooks[event].([]any)
 		if !ok {
 			continue
 		}
+		var keep []any
 		for _, e := range arr {
 			em, ok := e.(map[string]any)
 			if !ok {
+				keep = append(keep, e)
 				continue
 			}
 			inner, ok := em["hooks"].([]any)
 			if !ok {
+				keep = append(keep, e)
 				continue
 			}
 			filtered := rejectCommands(inner, drop)
 			if len(filtered) != len(inner) {
 				changed = true
+				if len(filtered) == 0 {
+					continue // nothing but tok's hooks were in this entry
+				}
 			}
 			em["hooks"] = filtered
+			keep = append(keep, em)
+		}
+		if len(keep) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = keep
 		}
 	}
 	if changed {
@@ -656,6 +720,11 @@ func showHookStatus() string {
 		lines = append(lines, "  OK  "+util.Pad("Claude Code (hook)", 22, false)+" "+claudeCmd)
 	} else {
 		lines = append(lines, "  -   "+util.Pad("Claude Code (hook)", 22, false)+" not installed")
+	}
+	if sessionCmd := hook.ReadRegisteredSessionStartCommand(); sessionCmd != "" {
+		lines = append(lines, "  OK  "+util.Pad("Claude Code (session)", 22, false)+" "+sessionCmd)
+	} else {
+		lines = append(lines, "  -   "+util.Pad("Claude Code (session)", 22, false)+" not installed")
 	}
 
 	checks := [][2]string{

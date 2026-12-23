@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestCommandsRoundTrip(t *testing.T) {
 	s := newStore(t.TempDir())
@@ -47,6 +50,56 @@ func TestMetaAndCache(t *testing.T) {
 	}
 	if st := s.CacheStats(); st.Entries != 1 || st.Hits != 1 || st.SavedBytes != 10 {
 		t.Errorf("CacheStats = %+v", st)
+	}
+}
+
+func TestSaveCacheEntryPrunesAndKeepsStats(t *testing.T) {
+	s := newStore(t.TempDir())
+	s.UpsertCacheEntry(CacheRow{CacheKey: "old", OutputHash: "h", FilteredBytes: 100, HitCount: 3, ShownAt: "2026-01-01T00:00:00.000Z", LastSeen: "2026-01-01T00:00:00.000Z"})
+	s.UpsertCacheEntry(CacheRow{CacheKey: "legacy", OutputHash: "h", FilteredBytes: 50, HitCount: 1, LastSeen: "2026-01-01T00:00:00.000Z"})
+	s.SaveCacheEntry(CacheRow{CacheKey: "new", OutputHash: "h", FilteredBytes: 10, ShownAt: "2026-06-01T00:00:00.000Z", LastSeen: "2026-06-01T00:00:00.000Z"}, 100, "2026-05-01T00:00:00.000Z")
+	if _, ok := s.GetCacheEntry("old"); ok {
+		t.Error("expired row kept")
+	}
+	if _, ok := s.GetCacheEntry("legacy"); ok {
+		t.Error("row with no shown time kept")
+	}
+	if st := s.CacheStats(); st.Entries != 1 || st.Hits != 4 || st.SavedBytes != 350 {
+		t.Errorf("stats after pruning = %+v, want 1 entry, 4 hits, 350 bytes", st)
+	}
+	reopened := newStore(s.Dir)
+	if st := reopened.CacheStats(); st.Hits != 4 {
+		t.Errorf("retired hits not persisted: %+v", st)
+	}
+	if n := reopened.ClearCache(); n != 1 {
+		t.Errorf("cleared %d, want 1", n)
+	}
+	if st := reopened.CacheStats(); st.Hits != 0 || st.Entries != 0 {
+		t.Errorf("clear should reset stats: %+v", st)
+	}
+}
+
+func TestSaveCacheEntryCapsEntries(t *testing.T) {
+	s := newStore(t.TempDir())
+	for i, ts := range []string{"2026-01-01T00:00:01.000Z", "2026-01-01T00:00:02.000Z", "2026-01-01T00:00:03.000Z"} {
+		s.SaveCacheEntry(CacheRow{CacheKey: string(rune('a' + i)), ShownAt: ts, LastSeen: ts}, 2, "")
+	}
+	if _, ok := s.GetCacheEntry("a"); ok {
+		t.Error("oldest row should be dropped past the cap")
+	}
+	if _, ok := s.GetCacheEntry("c"); !ok {
+		t.Error("newest row missing")
+	}
+}
+
+func TestSetMetaSkipsUnchangedWrites(t *testing.T) {
+	s := newStore(t.TempDir())
+	s.SetMeta("k", "v")
+	info1, _ := os.Stat(s.metaFile)
+	os.Remove(s.metaFile)
+	s.SetMeta("k", "v")
+	if _, err := os.Stat(s.metaFile); err == nil || info1 == nil {
+		t.Error("unchanged value should not rewrite meta.json")
 	}
 }
 

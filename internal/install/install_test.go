@@ -69,6 +69,15 @@ func TestInitClaudeRoundTrip(t *testing.T) {
 	if !strings.Contains(string(settings), "hook claude") || !strings.Contains(string(settings), `"matcher": "Bash"`) {
 		t.Errorf("settings.json = %q", settings)
 	}
+	if cmd := hook.ReadRegisteredSessionStartCommand(); !strings.Contains(cmd, "hook session-start") {
+		t.Errorf("session hook = %q", cmd)
+	}
+	// Running init again changes nothing and adds no duplicates.
+	RunInit(s, InitOptions{Claude: true})
+	again, _ := os.ReadFile(filepath.Join(tempHome, ".claude", "settings.json"))
+	if string(again) != string(settings) || strings.Count(string(again), "session-start") != 1 {
+		t.Errorf("second init changed settings:\n%s", again)
+	}
 
 	if out := RunInit(s, InitOptions{Show: true}); !strings.Contains(out, "Claude Code (hook)") {
 		t.Errorf("show = %q", out)
@@ -79,5 +88,32 @@ func TestInitClaudeRoundTrip(t *testing.T) {
 	}
 	if cmd := hook.ReadRegisteredClaudeCommand(); cmd != "" {
 		t.Errorf("hook should be gone, got %q", cmd)
+	}
+	if cmd := hook.ReadRegisteredSessionStartCommand(); cmd != "" {
+		t.Errorf("session hook should be gone, got %q", cmd)
+	}
+	after, _ := os.ReadFile(filepath.Join(tempHome, ".claude", "settings.json"))
+	if strings.Contains(string(after), "SessionStart") || strings.Contains(string(after), "PreToolUse") {
+		t.Errorf("empty tok entries left behind:\n%s", after)
+	}
+}
+
+func TestUpsertSessionStartHookKeepsUserHooks(t *testing.T) {
+	entries := []any{
+		map[string]any{"matcher": "startup", "hooks": []any{map[string]any{"type": "command", "command": "echo hi"}}},
+		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "old/tok hook session-start"}}},
+		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "tok hook session-start"}}},
+	}
+	out, changed := upsertSessionStartHook(entries, "NEW hook session-start")
+	if !changed || len(out) != 2 {
+		t.Fatalf("changed=%v entries=%d, want true and 2: %#v", changed, len(out), out)
+	}
+	user := out[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	ours := out[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if user["command"] != "echo hi" || ours["command"] != "NEW hook session-start" {
+		t.Errorf("unexpected entries: %#v", out)
+	}
+	if _, changed := upsertSessionStartHook(out, "NEW hook session-start"); changed {
+		t.Error("a current entry should report no change")
 	}
 }

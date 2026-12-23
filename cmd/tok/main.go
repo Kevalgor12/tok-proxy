@@ -165,6 +165,11 @@ func main() {
 			hook.DebugLogAgent("antigravity", payload, out != "{}")
 			fmt.Print(out)
 			os.Exit(0)
+		case "session-start":
+			// Claude Code's SessionStart event. It must print nothing: its output would be
+			// added to the model's context.
+			cache.HandleSessionStart(payload, store.Open())
+			os.Exit(0)
 		case "windsurf":
 			msg, block := hook.BuildWindsurfGuard(payload)
 			hook.DebugLogAgent("windsurf", payload, block)
