@@ -3,12 +3,74 @@
 package run
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// inFolder makes a new folder the current one, with the given files in it.
+func inFolder(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wd, _ := os.Getwd()
+	t.Cleanup(func() { os.Chdir(wd) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A .cmd launcher, like npm's, gets its arguments through cmd.exe. Nothing in them may run as
+// a command, and the program behind it has to see them unchanged.
+func TestRunPassesArgumentsThroughCmd(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	bin := inFolder(t, map[string]string{"shim.cmd": `@node -e "console.log(JSON.stringify(process.argv.slice(1)))" -- %*`})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := inFolder(t, nil)
+	args := []string{
+		"%CMDCMDLINE:~-1%&echo x>made.txt&rem ", `" & echo x>made.txt & rem "`, "%PATH%", "100% a&b", "%%", "a^b",
+		`C:\some dir\`, `say "hi" \"there\"`, `a\\b c`, "!PATH!", "", "plain", "--x=1,2;3",
+	}
+	r := Run("shim", args)
+	if _, err := exec.LookPath("node"); err == nil {
+		var got []string
+		if err := json.Unmarshal([]byte(r.Stdout), &got); err != nil || !slices.Equal(got, args) {
+			t.Errorf("got  %q\nwant %q\n(%v, stderr %q)", got, args, err, r.Stderr)
+		}
+	}
+	Run("no-such-program", args)
+	if files, _ := os.ReadDir(dir); len(files) > 0 {
+		t.Errorf("an argument ran as a command and made %s", files[0].Name())
+	}
+}
+
+// A shell finds programs on PATH, not in the current folder.
+func TestRunIgnoresProgramsInCurrentFolder(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	t.Setenv(notCurrentDir, "") // so that it is restored afterwards
+	os.Unsetenv(notCurrentDir)
+	inFolder(t, map[string]string{"git.bat": "@echo planted\r\n", "no-such-program.bat": "@echo planted\r\n", "here.bat": "@echo here\r\n"})
+	for _, name := range []string{"git", "no-such-program"} {
+		if r := Run(name, []string{"--version"}); strings.Contains(r.Stdout, "planted") {
+			t.Errorf("%s ran the file in the current folder", name)
+		}
+	}
+	if r := Run("./here.bat", nil); strings.TrimSpace(r.Stdout) != "here" {
+		t.Errorf("a program named by its path did not run: %q, %q", r.Stdout, r.Stderr)
+	}
+	if _, set := os.LookupEnv(notCurrentDir); set {
+		t.Error("the variable leaked into the commands tok runs")
+	}
+}
 
 // Every argument goes in quotes so an MSYS2 or Cygwin program doesn't expand it, with
 // backslashes and quotes escaped the way that runtime reads them.

@@ -15,7 +15,8 @@ import (
 // and yarn install, shell built-ins like dir, and unknown commands (so the "not recognized"
 // message reads the way users expect).
 func buildCmd(cmd string, args []string) *exec.Cmd {
-	if p, err := exec.LookPath(cmd); err == nil {
+	p, err := lookPath(cmd)
+	if err == nil {
 		switch strings.ToLower(filepath.Ext(p)) {
 		case ".exe", ".com":
 			c := exec.Command(p, args...)
@@ -24,6 +25,7 @@ func buildCmd(cmd string, args []string) *exec.Cmd {
 			}
 			return c
 		}
+		cmd = filepath.FromSlash(p)
 	}
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, quoteWinArg(cmd))
@@ -34,8 +36,26 @@ func buildCmd(cmd string, args []string) *exec.Cmd {
 	// verbatim, so a quoted program path ("C:/Program Files/...") survives intact. The raw
 	// command line is set via SysProcAttr so Go's own quoting doesn't touch it.
 	c := exec.Command("cmd")
-	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /d /s /c "` + strings.Join(parts, " ") + `"`}
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /e:on /v:off /d /s /c "` + strings.Join(parts, " ") + `"`}
+	if err != nil {
+		c.Env = append(os.Environ(), notCurrentDir+"=1")
+	}
 	return c
+}
+
+// notCurrentDir is the variable that stops Windows from looking for a program in the current
+// folder before PATH. Git Bash and PowerShell never look there, so a git.bat that came with a
+// project must not run in place of git.
+const notCurrentDir = "NoDefaultCurrentDirectoryInExePath"
+
+// lookPath is exec.LookPath without the current folder. The variable is set only for the
+// lookup, since the scripts a command runs may count on the usual behavior.
+func lookPath(name string) (string, error) {
+	if _, set := os.LookupEnv(notCurrentDir); !set {
+		os.Setenv(notCurrentDir, "1")
+		defer os.Unsetenv(notCurrentDir)
+	}
+	return exec.LookPath(name)
 }
 
 // posixRuntime reports whether exe is built on the MSYS2 or Cygwin runtime, like the grep,
@@ -72,12 +92,32 @@ func posixCommandLine(exe string, args []string) string {
 	return b.String()
 }
 
+// quoteWinArg quotes an argument for cmd.exe and for the program it starts. cmd.exe expands
+// %NAME% even inside quotes, and a value with a quote in it would let the rest run as a
+// command, so each % is followed by %cd:~,%, which is always empty: that leaves a plain %.
+// The program reads a backslash before a quote as an escape, so those are doubled.
 func quoteWinArg(a string) string {
-	if a == "" {
-		return `""`
-	}
-	if !strings.ContainsAny(a, " \t\"&<>|^()") {
+	if a != "" && !strings.ContainsAny(a, " \t\"&<>|^()%") {
 		return a
 	}
-	return `"` + strings.ReplaceAll(a, `"`, `""`) + `"`
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for i := 0; i < len(a); i++ {
+		switch a[i] {
+		case '\\':
+			slashes++
+		case '"':
+			b.WriteString(strings.Repeat(`\`, slashes) + `"`)
+			slashes = 0
+		case '%':
+			b.WriteString("%%cd:~,")
+			slashes = 0
+		default:
+			slashes = 0
+		}
+		b.WriteByte(a[i])
+	}
+	b.WriteString(strings.Repeat(`\`, slashes) + `"`)
+	return b.String()
 }
