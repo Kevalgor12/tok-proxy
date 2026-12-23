@@ -304,10 +304,12 @@ func main() {
 	if len(windowArgs(flags)) == 0 {
 		final = run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
 	}
-	printLine(final)
 	if handler.Stderr != "" {
+		// First, as the command's own unbuffered stderr would usually come before the first
+		// block of its piped stdout.
 		fmt.Fprint(os.Stderr, handler.Stderr)
 	}
+	printLine(final)
 
 	// Savings are the raw bytes minus everything tok printed, the tee pointer included. They
 	// are negative when tok made the output longer, and are recorded that way.
