@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
@@ -11,12 +12,6 @@ import (
 )
 
 func TestPureHelpers(t *testing.T) {
-	if got := guessReduction("docker logs -f app"); got != 0.85 {
-		t.Errorf("guessReduction docker logs = %v", got)
-	}
-	if got := guessReduction("mystery-cmd"); got != 0.6 {
-		t.Errorf("guessReduction default = %v", got)
-	}
 	if cpt, est := calcWeightedCpt(periodStats{in: 1000, out: 100, cost: 0}, 0.015); !est || math.Abs(cpt-0.000015) > 1e-12 {
 		t.Errorf("calcWeightedCpt fallback = %v est=%v", cpt, est)
 	}
@@ -61,8 +56,80 @@ func TestReportsSmoke(t *testing.T) {
 	if se := RunSession(s); !strings.Contains(se, "Recent sessions") {
 		t.Errorf("session = %q", se)
 	}
-	if d := RunDiscover(s, cfg); !strings.Contains(d, "Missed optimization") || !strings.Contains(d, "tail") {
+	cfg.ClaudeCodeDataDir = t.TempDir()
+	for i := 0; i < 3; i++ {
+		s.AppendCommand(store.CommandRow{Timestamp: now, CmdType: "tail", InputBytes: 5000, OutBytes: 4990})
+	}
+	d := RunDiscover(s, cfg, DiscoverArgs{})
+	if !strings.Contains(d, "No Claude Code transcripts") || !strings.Contains(d, "barely compressed") || !strings.Contains(d, "tail") {
 		t.Errorf("discover = %q", d)
+	}
+}
+
+func TestScanTranscript(t *testing.T) {
+	now := util.NowIso()
+	line := func(role, content string) string {
+		return `{"type":"` + role + `","timestamp":"` + now + `","message":{"content":` + content + `}}` + "\n"
+	}
+	use := func(id, cmd string) string {
+		return line("assistant", `[{"type":"tool_use","id":"`+id+`","name":"Bash","input":{"command":"`+cmd+`"}}]`)
+	}
+	result := func(id string, size int) string {
+		return line("user", `[{"type":"tool_result","tool_use_id":"`+id+`","content":"`+strings.Repeat("x", size)+`"}]`)
+	}
+	transcript := use("a", "git status") + result("a", 400) +
+		use("b", "python train.py --epochs 3") + result("b", 4000) +
+		use("c", "cd web && python -m pytest -q") + result("c", 1000) +
+		use("d", "git log | grep fix") + result("d", 800) +
+		use("e", "npm run dev") + result("e", 200) +
+		line("assistant", `[{"type":"tool_use","id":"f","name":"Read","input":{"file_path":"x"}}]`) + result("f", 9000) +
+		`{"type":"user","timestamp":"2020-01-01T00:00:00.000Z","message":{"content":[{"type":"tool_use","id":"g","name":"Bash","input":{"command":"make"}}]}}` + "\n" +
+		`not json` + "\n" +
+		line("user", `"a plain prompt"`)
+
+	scan := transcriptScan{missed: map[string]*bucket{}}
+	if !scanTranscript(strings.NewReader(transcript), util.IsoAt(time.Now().Add(-time.Hour)), &scan) {
+		t.Fatal("transcript with Bash calls not counted")
+	}
+	// git status and python -m pytest are both handled by tok.
+	if scan.handled != (bucket{2, 1400}) {
+		t.Errorf("handled = %+v, want 2 runs, 1400 bytes", scan.handled)
+	}
+	want := map[string]bucket{
+		"python\x00no-rule":             {1, 4000},
+		"python -m pytest\x00rewritten": {},
+		"git log\x00shell":              {1, 800},
+		"npm run\x00left-alone":         {1, 200},
+	}
+	for k, w := range want {
+		got := scan.missed[k]
+		if w == (bucket{}) {
+			if got != nil {
+				t.Errorf("%q should count as handled, got %+v", k, *got)
+			}
+			continue
+		}
+		if got == nil || *got != w {
+			t.Errorf("missed[%q] = %v, want %+v", k, got, w)
+		}
+	}
+	if len(scan.missed) != 3 {
+		t.Errorf("unexpected buckets (Read calls and old lines must be skipped): %v", scan.missed)
+	}
+}
+
+func TestCommandType(t *testing.T) {
+	cases := map[string][2]string{
+		"git -C repo status":         {"git", "git"},
+		"npm test":                   {"npm", "npm test"},
+		"cd app && make build":       {"make", "make build"},
+		"/usr/bin/python3 -m pip ls": {"python3", "python3 -m pip"},
+		"python secret_name.py":      {"python", "python"},
+	}
+	for cmd, c := range cases {
+		if got := commandType(cmd, c[0]); got != c[1] {
+			t.Errorf("commandType(%q) = %q, want %q", cmd, got, c[1])
+		}
 	}
 }
 

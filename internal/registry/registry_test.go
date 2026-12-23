@@ -159,3 +159,28 @@ func TestProgramName(t *testing.T) {
 		}
 	}
 }
+
+func TestExplain(t *testing.T) {
+	cases := []struct{ cmd, verdict, program string }{
+		{"git status", "rewritten", "git"},
+		{"cd app && npm test", "rewritten", "npm"},
+		{"tok git log", "tok", "tok"},
+		{"git log | grep fix", "shell", "git"},
+		{"ls $HOME", "shell", "ls"},
+		{"npm run dev", "left-alone", "npm"},
+		{"docker logs -f api", "left-alone", "docker"},
+		{"python script.py", "no-rule", "python"},
+		{"cd x && make build", "no-rule", "make"},
+		{"FOO=1 /usr/bin/python3 x.py", "no-rule", "python3"},
+		{"echo 'unbalanced", "no-rule", "echo"},
+		{"echo '== diff' && git diff", "rewritten", "git"},
+		{"for f in *.go; do wc -l $f; done", "shell", "for"},
+		{"for f in a b; do echo $f; done; git status", "rewritten", "for"},
+	}
+	for _, c := range cases {
+		v, p := Explain(c.cmd)
+		if v != c.verdict || p != c.program {
+			t.Errorf("Explain(%q) = %q, %q; want %q, %q", c.cmd, v, p, c.verdict, c.program)
+		}
+	}
+}

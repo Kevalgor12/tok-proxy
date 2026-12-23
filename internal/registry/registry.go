@@ -167,6 +167,77 @@ func Rewrite(input string, opts Options) Outcome {
 	return Outcome{Kind: kind, Rewritten: b.String()}
 }
 
+// Explain says how tok treats a command, for reports. The verdict is one of:
+//
+//	"rewritten"  the hook runs it through tok
+//	"tok"        it already starts with tok
+//	"left-alone" tok has a rule for it, but it is a server, watcher, or interactive command
+//	"shell"      tok has a rule for it, but pipes or other shell syntax make wrapping unsafe
+//	"no-rule"    tok has no rule for its program
+//
+// program is the command's main program, past any cd, export, or similar setup steps.
+func Explain(input string) (verdict, program string) {
+	cmd := strings.TrimSpace(input)
+	segs, _, ok := splitOperators(cmd)
+	if !ok {
+		segs = []string{cmd}
+	}
+	type part struct{ name, norm string }
+	var parts []part
+	for _, seg := range segs {
+		body, _, _ := splitSafeSuffix(strings.TrimSpace(seg))
+		_, core := splitPrefix(body)
+		prog, rest := firstToken(core)
+		if name := ProgramName(prog); name != "" {
+			parts = append(parts, part{name, name + rest})
+		}
+	}
+	for _, p := range parts {
+		if !setupStep[p.name] {
+			program = p.name
+			break
+		}
+	}
+	if program == "" && len(parts) > 0 {
+		program = parts[0].name
+	}
+	if program == "tok" {
+		return "tok", program
+	}
+	if ok {
+		if out := RewriteCommand(cmd); out.Kind == "allow" || out.Kind == "ask" {
+			return "rewritten", program
+		}
+	}
+	if shellKeyword[program] {
+		return "shell", program
+	}
+	for _, p := range parts {
+		for i := range rules {
+			if rules[i].re.MatchString(p.norm) {
+				if leftAlone(p.norm) {
+					return "left-alone", program
+				}
+				return "shell", program
+			}
+		}
+	}
+	return "no-rule", program
+}
+
+// setupStep lists commands that only prepare for the real one or label its output, like cd
+// in "cd app && npm test" or echo in "echo '== diff' && git diff".
+var setupStep = map[string]bool{
+	"cd": true, "pushd": true, "popd": true, "export": true, "set": true, "unset": true,
+	"source": true, ".": true, "true": true, ":": true, "sleep": true, "echo": true, "printf": true,
+}
+
+// shellKeyword lists words that open shell control flow rather than name a program.
+var shellKeyword = map[string]bool{
+	"for": true, "while": true, "until": true, "if": true, "case": true, "select": true,
+	"function": true, "{": true, "(": true, "((": true, "[[": true,
+}
+
 // rewriteSegment rewrites one segment if tok handles its command and it is safe to wrap,
 // preserving the segment's surrounding whitespace. Returns the (possibly unchanged) segment
 // and the decision: "allow" / "ask" / "deny" when a rule matched, "none" otherwise.

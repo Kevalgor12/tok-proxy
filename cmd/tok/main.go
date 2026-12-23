@@ -426,7 +426,15 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "session":
 		return p(analytics.RunSession(db), 0)
 	case "discover":
-		return p(analytics.RunDiscover(db, cfg), 0)
+		days := 0
+		if v, ok := getKwarg(cmdArgs, "days"); ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return p("usage: tok discover [--days N]", 2)
+			}
+			days = n
+		}
+		return p(analytics.RunDiscover(db, cfg, analytics.DiscoverArgs{Days: days}), 0)
 	case "cache":
 		return p(cache.RunCache(db, cfg, hasFlag(cmdArgs, "clear"), hasFlag(cmdArgs, "list")), 0)
 	case "show":
@@ -710,7 +718,7 @@ ANALYTICS COMMANDS
   cache [--list|--clear]  Output-cache stats (unchanged-detection)
   show [n] [--list]       Print a full output tok saved when it shortened a result
   session                 Session adoption %
-  discover                Find unoptimized commands
+  discover [--days N]     Show which commands in recent Claude Code sessions tok doesn't handle
   doctor                  Full self-diagnosis (env, PATH, hooks, DB, live probe)
   verify                  Hook installation + live probe report
   hook-test               Pipe fake payloads through the installed hook + assert protocol
