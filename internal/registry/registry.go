@@ -49,7 +49,7 @@ var rules = []rule{
 
 	// Direct invocations; handlers dispatch per subcommand where it matters.
 	{re: regexp.MustCompile(`^(?:git|npm|pnpm|yarn|tsc|jest|vitest|mocha|eslint|prettier|biome)(\s|$)`)},
-	{re: regexp.MustCompile(`^(?:docker|kubectl|gh|ls|grep|rg|find)(\s|$)`)},
+	{re: regexp.MustCompile(`^(?:docker|kubectl|gh|ls|grep|rg|find|diff)(\s|$)`)},
 	{re: regexp.MustCompile(`^(?:pytest|rspec|go|cargo|ruff|golangci-lint|rubocop)(\s|$)`)},
 	{re: regexp.MustCompile(`^(?:pip|pip3|uv|bundle|prisma|gem|curl|wget)(\s|$)`)},
 }

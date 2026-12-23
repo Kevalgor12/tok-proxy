@@ -6,18 +6,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-func HandleGit(args []string, ultra bool) Result {
-	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
+func HandleGit(args []string, ultra bool, cfg config.Config) Result {
+	sub, subArgs := gitSubcommand(args)
 	r := run.Run("git", args)
 	raw := combined(r)
 	filtered := ""
+	diffLines := cfg.Filters.Git.DiffMaxLines
+	passthrough := func() string {
+		return util.HeadTail(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
+	}
 
 	// A non-zero exit on a read subcommand means git itself failed (not a repo, bad args, ...).
 	// The message goes to stderr, leaving stdout empty - which the stdout-only summarizers would
@@ -25,7 +27,7 @@ func HandleGit(args []string, ultra bool) Result {
 	// keep git's exit code.
 	if r.ExitCode != 0 {
 		switch sub {
-		case "status", "st", "diff", "log":
+		case "status", "st", "diff", "log", "show":
 			return finalize("", r, raw, "git "+sub)
 		}
 	}
@@ -33,10 +35,35 @@ func HandleGit(args []string, ultra bool) Result {
 	switch sub {
 	case "status", "st":
 		filtered = formatGitStatus(r.Stdout, ultra)
-	case "diff":
-		filtered = compactDiff(r.Stdout, ultra)
+	case "diff", "show":
+		switch {
+		case strings.TrimSpace(r.Stdout) == "" && sub == "diff":
+			filtered = "no changes"
+			if ultra {
+				filtered = "0"
+			}
+		case ultra && sub == "diff":
+			filtered = compactDiff(r.Stdout, ultra)
+		default:
+			// --stat, --name-only, `show rev:path` and other non-patch output pass through.
+			if filtered = compactPatch(r.Stdout, diffLines); filtered == "" {
+				filtered = passthrough()
+			}
+		}
 	case "log":
-		filtered = formatGitLog(r.Stdout, ultra)
+		switch {
+		case gitLogShowsPatch(subArgs):
+			if filtered = compactPatch(r.Stdout, diffLines); filtered == "" {
+				filtered = passthrough()
+			}
+		case gitLogHasDetail(subArgs):
+			filtered = util.HeadTail(compactLogText(r.Stdout), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
+		default:
+			// Custom formats and graphs don't parse as commits; show them as git printed them.
+			if filtered = formatGitLog(r.Stdout, ultra); filtered == "" {
+				filtered = passthrough()
+			}
+		}
 	case "push":
 		filtered = compactPush(raw)
 	case "pull":
@@ -65,7 +92,71 @@ func HandleGit(args []string, ultra bool) Result {
 		filtered = util.Truncate(strings.TrimSpace(util.StripAnsi(raw)), 50)
 	}
 
-	return finalize(filtered, r, raw, "git "+sub)
+	return finalize(filtered, r, raw, "git "+firstNonEmpty(sub, "cmd"))
+}
+
+// gitSubcommand skips git's own options (-C dir, -c key=value, --no-pager, ...) and returns
+// the subcommand and the arguments after it. With no subcommand (`git --version`) it is "".
+func gitSubcommand(args []string) (string, []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			return a, args[i+1:]
+		}
+	}
+	return "", nil
+}
+
+var (
+	gitPatchFlagRe  = regexp.MustCompile(`^(-p|--patch|-u|-U\d*|--unified(=\d+)?|--cc|-m|--diff-merges=.*)$`)
+	gitDetailFlagRe = regexp.MustCompile(`^(--stat.*|--numstat|--shortstat|--name-only|--name-status|--raw|--summary|--graph|--pretty.*|--format.*|--show-signature|--decorate.*|--notes.*|--full-history|--source|--parents|--children|--left-right)$`)
+)
+
+func gitLogShowsPatch(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if gitPatchFlagRe.MatchString(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitLogHasDetail(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if gitDetailFlagRe.MatchString(a) && a != "--pretty=oneline" && a != "--format=oneline" {
+			return true
+		}
+	}
+	return false
+}
+
+// compactLogText tidies detailed git log output (--stat, --name-status, custom formats,
+// graphs): blank lines go, commit hashes are shortened, message indentation is trimmed.
+func compactLogText(raw string) string {
+	var out []string
+	for _, line := range strings.Split(util.StripAnsi(raw), "\n") {
+		line = strings.TrimRight(line, " \r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if m := patchCommitRe.FindStringSubmatch(line); m != nil {
+			line = "commit " + shortHash7(m[1]) + m[2]
+		} else if strings.HasPrefix(line, "    ") {
+			line = strings.TrimSpace(line)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 var (

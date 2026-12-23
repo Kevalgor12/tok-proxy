@@ -220,22 +220,20 @@ func walkFiles(dir string, pattern *regexp.Regexp) []string {
 
 // ---- diff ------------------------------------------------------------------
 
-func HandleDiff(args []string, ultra bool) Result {
+func HandleDiff(args []string, ultra bool, cfg config.Config) Result {
 	r := run.Run("diff", args)
 	raw := combined(r)
-	lines := strings.Split(util.StripAnsi(raw), "\n")
-	added, removed := 0, 0
-	for _, line := range lines {
-		switch {
-		case strings.HasPrefix(line, ">") || (strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++")):
-			added++
-		case strings.HasPrefix(line, "<") || (strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---")):
-			removed++
+	var filtered string
+	switch {
+	case r.ExitCode == 0 && strings.TrimSpace(raw) == "":
+		filtered = "no differences"
+	case r.ExitCode > 1:
+		filtered = util.FocusLines(strings.TrimSpace(util.StripAnsi(raw)), cfg.Filters.MaxOutputLines)
+	default:
+		// Unified output (-u) is compacted like git diff; other formats pass through, capped.
+		if filtered = compactPatch(r.Stdout, cfg.Filters.Git.DiffMaxLines); filtered == "" {
+			filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
 		}
-	}
-	filtered := fmt.Sprintf("+%d -%d (%d diff lines)", added, removed, len(lines))
-	if ultra {
-		filtered = fmt.Sprintf("+%d-%d", added, removed)
 	}
 	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "diff", ExecMs: r.ExecMs}
 }

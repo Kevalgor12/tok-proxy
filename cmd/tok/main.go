@@ -304,7 +304,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 
 	switch command {
 	case "git":
-		return h(handlers.HandleGit(cmdArgs, u))
+		return h(handlers.HandleGit(cmdArgs, u, cfg))
 	case "npm", "pnpm", "yarn":
 		return h(handlers.HandleNode(command, cmdArgs, u))
 	case "tsc":
@@ -326,7 +326,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "find":
 		return h(handlers.HandleFind(cmdArgs, u))
 	case "diff":
-		return h(handlers.HandleDiff(cmdArgs, u))
+		return h(handlers.HandleDiff(cmdArgs, u, cfg))
 	case "json":
 		return h(handlers.HandleJson(cmdArgs, u))
 	case "docker":
