@@ -216,10 +216,7 @@ func main() {
 	if rest[0] == "rewrite" {
 		outcome := registry.RewriteCommand(strings.Join(rest[1:], " "))
 		switch outcome.Kind {
-		case "allow":
-			fmt.Print(outcome.Rewritten)
-			os.Exit(constants.ExitAllow)
-		case "ask":
+		case "allow", "ask":
 			fmt.Print(outcome.Rewritten)
 			os.Exit(constants.ExitAsk)
 		case "deny":
@@ -786,7 +783,7 @@ INTERNAL (invoked by the AI tool's hook; not for direct use)
   hook claude | antigravity   Transparent rewrite hook: read payload on stdin, print JSON
   hook session-start      Claude Code session start: tags the session for the output cache
   hook cursor | windsurf      Deny-and-retry guard for that IDE (--enforce only)
-  rewrite "<cmd>"         Print rewritten command, exit 0/1/2/3 per registry
+  rewrite "<cmd>"         Print rewritten command, exit 1/2/3 per registry
 
 USAGE INGESTION
   usage ingest --claude-code [--since YYYY-MM-DD]

@@ -5,9 +5,9 @@ package constants
 // Version is the tok release line.
 const Version = "0.4.6"
 
-// Exit codes for `tok rewrite` - the stable contract the installed shell hook depends on.
+// Exit codes for `tok rewrite` - the contract for hook scripts. It never exits 0, which they
+// take as approval to run the command without asking.
 const (
-	ExitAllow     = 0 // a rule matched: emit the rewrite and auto-approve it
 	ExitNoRewrite = 1 // no rule matched: run the command unchanged
 	ExitDeny      = 2 // a deny rule matched: hand off to the tool's native deny
 	ExitAsk       = 3 // a rule matched: emit the rewrite but keep the user prompt
