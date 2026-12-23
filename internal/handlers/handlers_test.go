@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,31 +11,75 @@ import (
 )
 
 func TestFormatGitStatus(t *testing.T) {
-	// Long form (the default `git status`).
-	long := "On branch main\nChanges not staged for commit:\n\tmodified:   src/a.go\n\nUntracked files:\n\tnew.txt\n"
-	if got := formatGitStatus(long, false); !strings.Contains(got, "1 modified") || !strings.Contains(got, "1 untracked") {
-		t.Errorf("long form = %q", got)
+	long := `On branch main
+Your branch is ahead of 'origin/main' by 2 commits.
+  (use "git push" to publish your local commits)
+
+Changes to be committed:
+  (use "git restore --staged <file>..." to unstage)
+	modified:   src/a.go
+	new file:   src/b.go
+	renamed:    old.go -> new.go
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+	modified:   src/a.go
+	deleted:    gone.txt
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	notes.md
+	tmp/
+
+`
+	want := "## main...origin/main [ahead 2]\nMM src/a.go\nA  src/b.go\nR  old.go -> new.go\n D gone.txt\n?? notes.md\n?? tmp/"
+	if got := formatGitStatus(long, false, 150); got != want {
+		t.Errorf("long form =\n%s\nwant\n%s", got, want)
 	}
-	// Porcelain fallback (no untracked line, so M/A/D codes are parsed).
-	porc := formatGitStatus(" M a.go\nA  b.go\n D c.go\n", false)
-	for _, want := range []string{"1 modified", "1 new file", "1 deleted"} {
-		if !strings.Contains(porc, want) {
-			t.Errorf("porcelain %q missing %q", porc, want)
-		}
+
+	clean := "On branch main\nYour branch is up to date with 'origin/main'.\n\nnothing to commit, working tree clean\n"
+	if got := formatGitStatus(clean, false, 150); got != "## main...origin/main\nnothing to commit, working tree clean" {
+		t.Errorf("clean = %q", got)
 	}
-	// Mixed porcelain (`git status --short`): modified, deleted, and untracked lines must all
-	// be counted, not just untracked.
-	mixed := formatGitStatus(" M a.go\n?? new.txt\n D old.go\n", false)
-	for _, want := range []string{"1 modified", "1 deleted", "1 untracked"} {
-		if !strings.Contains(mixed, want) {
-			t.Errorf("mixed porcelain %q missing %q", mixed, want)
-		}
+
+	conflict := "On branch feat\nYou have unmerged paths.\n  (fix conflicts and run \"git commit\")\n\nUnmerged paths:\n  (use \"git add <file>...\" to mark resolution)\n\tboth modified:   x.go\n\n"
+	if got := formatGitStatus(conflict, false, 150); got != "## feat\nYou have unmerged paths\nUU x.go" {
+		t.Errorf("conflict = %q", got)
 	}
-	if s := formatGitStatus("nothing to commit, working tree clean\n", false); s != "nothing to commit, working tree clean" {
-		t.Errorf("clean = %q", s)
+
+	diverged := "On branch dev\nYour branch and 'origin/dev' have diverged,\nand have 1 and 3 different commits each, respectively.\n\nnothing to commit, working tree clean\n"
+	if got := formatGitStatus(diverged, false, 150); !strings.HasPrefix(got, "## dev...origin/dev [ahead 1, behind 3]") {
+		t.Errorf("diverged = %q", got)
 	}
-	if s := formatGitStatus(" M a\n", true); s != "1M" {
+	if got := formatGitStatus("HEAD detached at 1a2b3c4\nnothing to commit, working tree clean\n", false, 150); !strings.HasPrefix(got, "## HEAD (detached at 1a2b3c4)") {
+		t.Errorf("detached = %q", got)
+	}
+
+	// Short and porcelain output is already compact: it passes through.
+	short := "## main...origin/main\n M a.go\n?? new.txt\n D old.go"
+	if got := formatGitStatus(short+"\n", false, 150); got != short {
+		t.Errorf("short form = %q", got)
+	}
+	// Output tok can't read is shown as is, never reported as clean.
+	german := "Auf Branch main\nÄnderungen, die nicht zum Commit vorgemerkt sind:\n\tgeändert:       a.go\n"
+	if got := formatGitStatus(german, false, 150); !strings.Contains(got, "a.go") {
+		t.Errorf("unrecognized output was hidden: %q", got)
+	}
+	// Ultra mode keeps the counts.
+	if s := formatGitStatus(" M a\n", true, 150); s != "1M" {
 		t.Errorf("ultra = %q, want 1M", s)
+	}
+}
+
+func TestFormatGitStatusCapsEntries(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("On branch main\nUntracked files:\n")
+	for i := 0; i < 75; i++ {
+		fmt.Fprintf(&b, "\tf%02d.txt\n", i)
+	}
+	got := formatGitStatus(b.String(), false, 150)
+	if !strings.Contains(got, "?? f59.txt") || strings.Contains(got, "?? f60.txt") || !strings.HasSuffix(got, "[+15 more files: 15 ??]") {
+		t.Errorf("cap not applied:\n%s", got[len(got)-120:])
 	}
 }
 

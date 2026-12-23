@@ -34,7 +34,7 @@ func HandleGit(args []string, ultra bool, cfg config.Config) Result {
 
 	switch sub {
 	case "status", "st":
-		filtered = formatGitStatus(r.Stdout, ultra)
+		filtered = formatGitStatus(r.Stdout, ultra, cfg.Filters.MaxOutputLines)
 	case "diff", "show":
 		switch {
 		case strings.TrimSpace(r.Stdout) == "" && sub == "diff":
@@ -166,7 +166,8 @@ var (
 	gitIndentedRe     = regexp.MustCompile(`^\s{2,}\S`)
 )
 
-func formatGitStatus(raw string, ultra bool) string {
+// gitStatusCounts is the ultra-compact status: counts per kind of change.
+func gitStatusCounts(raw string, ultra bool) string {
 	clean := util.StripAnsi(raw)
 	if gitTreeCleanRe.MatchString(clean) || strings.TrimSpace(clean) == "" {
 		if ultra {
@@ -483,4 +484,192 @@ func compactBranch(raw string, ultra bool) string {
 		return fmt.Sprintf("*%s (%db)", current, len(lines))
 	}
 	return fmt.Sprintf("current: %s | %d branches total", current, len(lines))
+}
+
+const gitStatusMaxEntries = 60
+
+var (
+	statusEntryRe = regexp.MustCompile(`^\t(?:([a-z][a-z ]*[a-z]):\s+)?(\S.*)$`)
+	statusCodes   = map[string]string{"new file": "A", "modified": "M", "deleted": "D", "renamed": "R", "copied": "C", "typechange": "T"}
+	unmergedCodes = map[string]string{"both modified": "UU", "both added": "AA", "both deleted": "DD",
+		"added by us": "AU", "added by them": "UA", "deleted by us": "DU", "deleted by them": "UD"}
+	branchOnRe     = regexp.MustCompile(`^On branch (.+)$`)
+	branchDetachRe = regexp.MustCompile(`^HEAD detached (at|from) (.+)$`)
+	upToDateRe     = regexp.MustCompile(`^Your branch is up to date with '(.+)'\.$`)
+	aheadRe        = regexp.MustCompile(`^Your branch is ahead of '(.+)' by (\d+) commits?\.$`)
+	behindRe       = regexp.MustCompile(`^Your branch is behind '(.+)' by (\d+) commits?`)
+	divergedRe     = regexp.MustCompile(`^Your branch and '(.+)' have diverged,$`)
+	divergedNumRe  = regexp.MustCompile(`^and have (\d+) and (\d+) different commits each`)
+	goneRe         = regexp.MustCompile(`^Your branch is based on '(.+)', but the upstream is gone\.$`)
+	stateNoteRe    = regexp.MustCompile(`(?i)^(you have unmerged paths|all conflicts fixed|you are currently|you are in the middle|(interactive )?rebase in progress|no commits yet)`)
+)
+
+// formatGitStatus turns git's long status into the short form agents know: a "## branch"
+// line with upstream and ahead/behind, then one "XY path" line per file (X staged, Y not
+// staged, ?? untracked). Short and porcelain output is already compact and passes through.
+// Output tok doesn't recognize (a translated git, say) passes through rather than being
+// reported as clean.
+func formatGitStatus(raw string, ultra bool, maxLines int) string {
+	clean := strings.ReplaceAll(util.StripAnsi(raw), "\r\n", "\n")
+	if ultra {
+		return gitStatusCounts(clean, true)
+	}
+	passthrough := func() string {
+		return util.HeadTail(strings.TrimRight(clean, "\n"), maxLines, maxLines/3)
+	}
+	if strings.TrimSpace(clean) == "" || looksPorcelain(clean) {
+		return passthrough()
+	}
+
+	type entry struct{ x, y, path string }
+	var order []string
+	entries := map[string]*entry{}
+	add := func(path string) *entry {
+		if e, ok := entries[path]; ok {
+			return e
+		}
+		e := &entry{x: " ", y: " ", path: path}
+		entries[path] = e
+		order = append(order, path)
+		return e
+	}
+
+	var branch, upstream, track string
+	var notes []string
+	recognized := false
+	section := ""
+	lines := strings.Split(clean, "\n")
+	for i, line := range lines {
+		switch {
+		case line == "Changes to be committed:":
+			section, recognized = "staged", true
+			continue
+		case line == "Changes not staged for commit:":
+			section, recognized = "unstaged", true
+			continue
+		case line == "Untracked files:":
+			section, recognized = "untracked", true
+			continue
+		case line == "Unmerged paths:":
+			section, recognized = "unmerged", true
+			continue
+		case line == "Ignored files:":
+			section, recognized = "ignored", true
+			continue
+		}
+		if m := statusEntryRe.FindStringSubmatch(line); m != nil && section != "" {
+			kind, path := m[1], m[2]
+			switch section {
+			case "staged":
+				if code, ok := statusCodes[kind]; ok {
+					add(path).x = code
+				}
+			case "unstaged":
+				if code, ok := statusCodes[kind]; ok {
+					add(path).y = code
+				}
+			case "unmerged":
+				if code, ok := unmergedCodes[kind]; ok {
+					e := add(path)
+					e.x, e.y = code[:1], code[1:]
+				}
+			case "untracked":
+				e := add(m[0][1:])
+				e.x, e.y = "?", "?"
+			case "ignored":
+				e := add(m[0][1:])
+				e.x, e.y = "!", "!"
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "  (") {
+			continue // hints like (use "git add <file>..." to ...)
+		}
+		switch {
+		case branchOnRe.MatchString(line):
+			branch, recognized = branchOnRe.FindStringSubmatch(line)[1], true
+		case branchDetachRe.MatchString(line):
+			m := branchDetachRe.FindStringSubmatch(line)
+			branch, recognized = "HEAD (detached "+m[1]+" "+m[2]+")", true
+		case upToDateRe.MatchString(line):
+			upstream = upToDateRe.FindStringSubmatch(line)[1]
+		case aheadRe.MatchString(line):
+			m := aheadRe.FindStringSubmatch(line)
+			upstream, track = m[1], "ahead "+m[2]
+		case behindRe.MatchString(line):
+			m := behindRe.FindStringSubmatch(line)
+			upstream, track = m[1], "behind "+m[2]
+		case divergedRe.MatchString(line):
+			upstream = divergedRe.FindStringSubmatch(line)[1]
+			if i+1 < len(lines) {
+				if m := divergedNumRe.FindStringSubmatch(lines[i+1]); m != nil {
+					track = "ahead " + m[1] + ", behind " + m[2]
+				}
+			}
+		case goneRe.MatchString(line):
+			upstream, track = goneRe.FindStringSubmatch(line)[1], "gone"
+		case stateNoteRe.MatchString(line):
+			notes = append(notes, strings.TrimSuffix(strings.TrimPrefix(line, "You are currently "), "."))
+		}
+	}
+
+	treeClean := gitTreeCleanRe.MatchString(clean)
+	if !recognized || (len(order) == 0 && !treeClean) {
+		return passthrough()
+	}
+
+	var out []string
+	if branch != "" {
+		head := "## " + branch
+		if upstream != "" {
+			head += "..." + upstream
+		}
+		if track != "" {
+			head += " [" + track + "]"
+		}
+		out = append(out, head)
+	}
+	out = append(out, notes...)
+	if len(order) == 0 {
+		return strings.Join(append(out, "nothing to commit, working tree clean"), "\n")
+	}
+	for i, path := range order {
+		if i == gitStatusMaxEntries {
+			counts := map[string]int{}
+			var kinds []string
+			for _, p := range order[i:] {
+				code := strings.TrimSpace(entries[p].x + entries[p].y)
+				if counts[code] == 0 {
+					kinds = append(kinds, code)
+				}
+				counts[code]++
+			}
+			var parts []string
+			for _, k := range kinds {
+				parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
+			}
+			out = append(out, fmt.Sprintf("[+%d more files: %s]", len(order)-i, strings.Join(parts, ", ")))
+			break
+		}
+		e := entries[path]
+		out = append(out, e.x+e.y+" "+e.path)
+	}
+	return strings.Join(out, "\n")
+}
+
+var porcelainLineRe = regexp.MustCompile(`^(## |[ MADRCUT?!][ MADRCUT?!] \S)`)
+
+// looksPorcelain reports whether every non-empty line is in short/porcelain form.
+func looksPorcelain(s string) bool {
+	seen := false
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if !porcelainLineRe.MatchString(l) {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
