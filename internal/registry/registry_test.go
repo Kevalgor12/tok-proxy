@@ -80,7 +80,7 @@ func TestRewriteCommand(t *testing.T) {
 		{"npm run build > out.log", "none", ""},
 		{"npm run build > /dev/null 2>&1", "none", ""},
 		{"git checkout $(git rev-parse HEAD)", "none", ""},
-		{`git log foo\| head`, "none", ""},
+		{`git log foo\| head`, "allow", `tok git log foo\| head`}, // an escaped | is a literal argument, not a pipe
 
 		// Commands that run until stopped, or print another program's output, are left alone.
 		{"npm run dev", "none", ""},
@@ -115,6 +115,15 @@ func TestRewriteCommand(t *testing.T) {
 		{"git commit -m 'costs $5 (net)'", "allow", "tok git commit -m 'costs $5 (net)'"},
 		{"git commit -m \"$(cat msg.txt)\"", "none", ""},
 		{"git commit -m \"`date`\"", "none", ""},
+
+		// Escaped characters are literal text, not shell syntax.
+		{`grep -n "func A\|type B" x.go`, "allow", `tok grep -n "func A\|type B" x.go`},
+		{`grep -rn "advance(\|resolve(" src`, "allow", `tok grep -rn "advance(\|resolve(" src`},
+		{`grep a\|b notes.txt`, "allow", `tok grep a\|b notes.txt`},
+		{`grep -n "costs \$5" prices.txt`, "allow", `tok grep -n "costs \$5" prices.txt`},
+		{`git log --grep="fix\|feat"`, "allow", `tok git log --grep="fix\|feat"`},
+		{`grep "\"" f.txt | sort`, "none", ""},   // the escaped quote must not hide the real pipe
+		{"git status \\\n  --short", "none", ""}, // a line continuation
 
 		// Nothing recognized in a compound - leave it entirely alone.
 		{"cd foo && mkdir bar", "none", ""},

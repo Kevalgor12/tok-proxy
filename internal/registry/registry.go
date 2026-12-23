@@ -88,7 +88,10 @@ func hasUnsafeToken(s string) bool {
 		case inSingle:
 			inSingle = c != '\''
 		case c == '\\':
-			if i+1 < len(s) && strings.IndexByte(unsafeChars, s[i+1]) >= 0 {
+			// An escaped character is literal text that the shell hands over as is, like the
+			// \| in grep "a\|b". Only a line continuation counts: multi-line commands are
+			// left alone.
+			if i+1 < len(s) && s[i+1] == '\n' {
 				return true
 			}
 			i++
