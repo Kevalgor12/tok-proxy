@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -102,13 +103,8 @@ func HandleFind(args []string, ultra bool) Result {
 	var raw string
 	exit := 0
 
-	// The Windows `find` is a substring search with totally different args, so fall back to
-	// a portable walker there (and whenever an arg our walker doesn't implement shows up).
-	if runtime.GOOS == "windows" || hasUnsupportedFindArg(args) {
-		dir, pattern := parseFindArgs(args)
-		lines = walkFiles(dir, pattern)
-		raw = strings.Join(lines, "\n")
-	} else {
+	switch {
+	case unixFind():
 		r := run.Run("find", args)
 		raw = combined(r)
 		exit = r.ExitCode
@@ -117,6 +113,15 @@ func HandleFind(args []string, ultra bool) Result {
 				lines = append(lines, l)
 			}
 		}
+	case hasUnsupportedFindArg(args):
+		// A listing that ignored -type, -maxdepth or -mtime would be wrong, so say so.
+		msg := "tok: no Unix find on PATH (Windows' own find.exe searches text). tok's built-in search " +
+			"takes only a folder and -name or -iname; for other options, run find from Git Bash."
+		return Result{Filtered: msg, Exit: 2, Raw: msg, CmdType: "find", ExecMs: since(start)}
+	default:
+		dir, pattern := parseFindArgs(args)
+		lines = walkFiles(dir, pattern)
+		raw = strings.Join(lines, "\n")
 	}
 
 	var filtered string
@@ -131,6 +136,24 @@ func HandleFind(args []string, ultra bool) Result {
 		filtered = strings.Join(lines, "\n")
 	}
 	return Result{Filtered: filtered, Exit: exit, Raw: raw, CmdType: "find", ExecMs: since(start)}
+}
+
+// unixFind reports whether a Unix find will run: always off Windows, and on Windows when
+// the find on PATH is not Windows' own find.exe, a text search with other arguments. Git
+// Bash puts Git's Unix find first.
+func unixFind() bool {
+	if len(run.Launcher("find")) > 0 {
+		return true // a find named by its path
+	}
+	p, err := exec.LookPath("find")
+	if err != nil {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	dir := strings.ToLower(filepath.Dir(p))
+	return !strings.HasSuffix(dir, `\system32`) && !strings.HasSuffix(dir, `\syswow64`)
 }
 
 func hasUnsupportedFindArg(args []string) bool {
@@ -210,12 +233,22 @@ func walkFiles(dir string, pattern *regexp.Regexp) []string {
 				}
 			case e.Type().IsRegular():
 				if pattern == nil || pattern.MatchString(e.Name()) {
-					results = append(results, full)
+					results = append(results, findPath(dir, full))
 				}
 			}
 		}
 	}
 	return results
+}
+
+// findPath prints a path the way find does: the folder as given, then the rest with
+// forward slashes, so it can be pasted into a shell command.
+func findPath(dir, full string) string {
+	rel, err := filepath.Rel(dir, full)
+	if err != nil {
+		return filepath.ToSlash(full)
+	}
+	return strings.TrimSuffix(filepath.ToSlash(dir), "/") + "/" + filepath.ToSlash(rel)
 }
 
 // ---- diff ------------------------------------------------------------------

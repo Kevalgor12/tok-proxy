@@ -80,6 +80,16 @@ func TestRewriteCommand(t *testing.T) {
 		{"gh run view 1 --log | head -n -5", "none", ""},
 		{"find . -name '*.go' | cat", "allow", "tok find . -name '*.go' | cat"},
 
+		// find actions that delete files, run commands or print their own format stay
+		// as they are; plain searches are shortened.
+		{"find . -name '*.tmp' -delete", "none", ""},
+		{"find . -name '*.go' -exec wc -l {} +", "none", ""},
+		{"find . -type f -execdir chmod 644 {} ;", "none", ""},
+		{"find . -name '*.go' -printf '%s %p\\n'", "none", ""},
+		{"find . -print0", "none", ""},
+		{"find . -type f -name '*.go'", "allow", "tok find . -type f -name '*.go'"},
+		{"find . -name deleted.txt", "allow", "tok find . -name deleted.txt"},
+
 		// grep and rg get the pipe's line count, so tok keeps the same matches and stops the
 		// search where head would. Anything tok can't reproduce exactly is left alone.
 		{"grep -rn TODO . | head", "allow", "tok --head 10 grep -rn TODO . | head"},

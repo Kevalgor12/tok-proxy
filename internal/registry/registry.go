@@ -66,6 +66,9 @@ var leaveAlone = []struct{ re, unless *regexp.Regexp }{
 	{re: regexp.MustCompile(`^docker\s+(?:compose\s+)?(?:attach|events|stats)(\s|$)`)},
 	{re: regexp.MustCompile(`^docker\s+(?:compose\s+)?up(\s|$)`), unless: regexp.MustCompile(`\s(?:-d|--detach)(\s|$)`)},
 	{re: regexp.MustCompile(`^(?:docker\s+(?:compose\s+)?(?:run|exec)|kubectl\s+exec|go\s+run|cargo\s+(?:run|watch))(\s|$)`)},
+	// find actions that delete, run another command, or print in their own format: the
+	// output is not a list of paths for tok to shorten.
+	{re: regexp.MustCompile(`^find\s(?:.*\s)?-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls|printf|print0)(\s|$)`)},
 }
 
 // cutUnsafe matches listings and fetches that a head or tail pipe would get wrong behind
