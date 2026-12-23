@@ -42,6 +42,9 @@ func HandleWget(args []string, ultra bool) Result {
 	var filtered string
 
 	switch {
+	case r.ExitCode == 0 && wgetToStdout(args):
+		// -O - prints the download itself: it is the output, as with curl.
+		filtered = summarizeBody(r.Stdout, ultra)
 	case wgetSavedRe.MatchString(clean):
 		size := util.FormatBytes(atoi(wgetSavedRe.FindStringSubmatch(clean)[1]))
 		if ultra {
@@ -71,6 +74,33 @@ func HandleWget(args []string, ultra bool) Result {
 		}
 	}
 	return finalizeRaw(filtered, r, raw, "wget")
+}
+
+// wgetToStdout reports whether wget writes the download to stdout: -O -, -O-, a cluster
+// such as -qO-, or --output-document=-.
+func wgetToStdout(args []string) bool {
+	for i, a := range args {
+		next := i+1 < len(args) && args[i+1] == "-"
+		switch {
+		case a == "--":
+			return false
+		case a == "--output-document=-":
+			return true
+		case a == "--output-document":
+			return next
+		case len(a) > 1 && a[0] == '-' && a[1] != '-':
+			// Short options before O must be ones without a value, or O is part of a value.
+			j := strings.IndexByte(a, 'O')
+			if j < 0 || strings.Trim(a[1:j], "qvdcNSkKmprxbn46H") != "" {
+				continue
+			}
+			if a[j+1:] == "" {
+				return next
+			}
+			return a[j+1:] == "-"
+		}
+	}
+	return false
 }
 
 // HandleEnv shows variable NAMES only. Values commonly hold tokens and secrets, so

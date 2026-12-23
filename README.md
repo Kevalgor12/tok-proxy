@@ -206,7 +206,7 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 | `tok docker <args>` | Deduplicated, error focused |
 | `tok kubectl <args>` | Same as docker |
 | `tok pulumi / terraform <args>` | Infra plans become a change summary |
-| `tok curl / wget <args>` | Large bodies compressed |
+| `tok curl / wget <args>` | Large bodies compressed (for wget, when it prints the body with `-O -`) |
 | `tok env` | Variable names only, values hidden |
 | `tok err <cmd> [args]` | Run a command, return only its errors |
 | `tok proxy <cmd> [args]` | Run without filtering, record the run only |
