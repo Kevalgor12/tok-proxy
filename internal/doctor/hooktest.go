@@ -20,6 +20,8 @@ var hookCases = []hookCase{
 	{"rewrites npm install", `{"tool_name":"Bash","tool_input":{"command":"npm install react"}}`, "tok npm install", false},
 	{"rewrites npx tsc", `{"tool_name":"Bash","tool_input":{"command":"npx tsc --noEmit"}}`, "tok npx tsc", false},
 	{"keeps a tail pipe after the command", `{"tool_name":"Bash","tool_input":{"command":"go test ./... 2>&1 | tail -5"}}`, "tok go test ./... 2>&1 | tail -5", false},
+	{"stops grep where head would", `{"tool_name":"Bash","tool_input":{"command":"grep -rn TODO . | head -20"}}`, "tok --head 20 grep -rn TODO . | head -20", false},
+	{"leaves a listing with a tail pipe alone", `{"tool_name":"Bash","tool_input":{"command":"ls -la | tail -3"}}`, "", true},
 	{"leaves cd alone", `{"tool_name":"Bash","tool_input":{"command":"cd /tmp"}}`, "", true},
 	{"leaves other pipes alone (safety)", `{"tool_name":"Bash","tool_input":{"command":"git status | grep modified"}}`, "", true},
 	{"leaves background commands alone", `{"tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true}}`, "", true},

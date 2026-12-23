@@ -68,9 +68,11 @@ var leaveAlone = []struct{ re, unless *regexp.Regexp }{
 	{re: regexp.MustCompile(`^(?:docker\s+(?:compose\s+)?(?:run|exec)|kubectl\s+exec|go\s+run|cargo\s+(?:run|watch))(\s|$)`)},
 }
 
-// headUnsafe matches listings and fetches that a `| head` pipe stops early. Behind tok they
-// would run to completion first, so with a head pipe they are left alone.
-var headUnsafe = regexp.MustCompile(`^(?:find|grep|rg|ls|curl|wget|gh)(\s|$)`)
+// cutUnsafe matches listings and fetches that a head or tail pipe would get wrong behind
+// tok: tok caps or summarizes their output, so the pipe would cut the summary instead of
+// the real lines, and a head pipe would no longer stop them early. With such a pipe they
+// are left alone.
+var cutUnsafe = regexp.MustCompile(`^(?:find|ls|curl|wget|gh)(\s|$)`)
 
 // lineWindowed matches the tools tok can run behind a head or tail pipe: tok keeps the same
 // lines the pipe would (stopping the search early for head) and prints one line per match.
@@ -298,10 +300,9 @@ func rewriteSegment(seg string, opts Options) (string, string) {
 			return seg, "none"
 		}
 		window = w
+	case cutUnsafe.MatchString(norm) && sfx.cuts():
+		return seg, "none"
 	case sfx.headFirst:
-		if headUnsafe.MatchString(norm) {
-			return seg, "none"
-		}
 		rest = limitGitLog(name, rest, sfx.headLines)
 	}
 
@@ -341,6 +342,16 @@ type suffixInfo struct {
 	headLines  int         // lines that head keeps, 0 when it counts bytes or the count is unknown
 	dropStderr bool        // the command's own stderr goes to /dev/null
 	stages     []pipeStage // the pipe stages, in order
+}
+
+// cuts reports whether a head or tail stage drops some of the command's lines.
+func (s suffixInfo) cuts() bool {
+	for _, st := range s.stages {
+		if st.name != "cat" {
+			return true
+		}
+	}
+	return false
 }
 
 // pipeStage is one safe pipe after a command. lines is the plain line count a head or tail

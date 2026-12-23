@@ -61,7 +61,7 @@ Typical reductions:
 
 tok also caches read-only commands. If the assistant runs the same `git status` or `cat` again and the result has not changed, tok returns a small "unchanged" marker instead of the whole output. The marker only points back at output the model can still see: from the same session, from the last 30 minutes, and never from before the conversation was compacted or cleared. Subagents start with a fresh context, so they always get the full output.
 
-The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `2>&1`, and `2>/dev/null` after the command, and leaves other pipes, `$(...)`, redirects, dev servers, and watch modes alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads, such as `find | head` or `curl | head`, are left alone, because tok would run them to the end first.
+The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `2>&1`, and `2>/dev/null` after the command, and leaves other pipes, `$(...)`, redirects, dev servers, and watch modes alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
 
 ## Supported AI tools
 

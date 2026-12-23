@@ -69,10 +69,16 @@ func TestRewriteCommand(t *testing.T) {
 		{"git log --reverse | head -3", "allow", "tok git log --reverse | head -3"},
 		{"git log | tail -5", "allow", "tok git log | tail -5"},
 
-		// Listings that `| head` would stop early run in full behind tok, so leave them.
+		// tok caps or summarizes listings and fetches, so a head or tail pipe after them
+		// would cut tok's summary instead of the real lines: leave them.
 		{"find . -name '*.go' | head -5", "none", ""},
+		{"find . -name '*.go' | tail -5", "none", ""},
+		{"ls -la | tail -3", "none", ""},
 		{"curl -s https://example.com | head -20", "none", ""},
-		{"find . -name '*.go' | tail -5", "allow", "tok find . -name '*.go' | tail -5"},
+		{"curl -s https://example.com | tail -5", "none", ""},
+		{"gh pr checks 12 | tail -5", "none", ""},
+		{"gh run view 1 --log | head -n -5", "none", ""},
+		{"find . -name '*.go' | cat", "allow", "tok find . -name '*.go' | cat"},
 
 		// grep and rg get the pipe's line count, so tok keeps the same matches and stops the
 		// search where head would. Anything tok can't reproduce exactly is left alone.
