@@ -117,6 +117,11 @@ func TestRewriteCommand(t *testing.T) {
 		{"git checkout $(git rev-parse HEAD)", "none", ""},
 		{`git log foo\| head`, "allow", `tok git log foo\| head`}, // an escaped | is a literal argument, not a pipe
 
+		// Heredocs and here-strings are text: nothing inside them is rewritten.
+		{"cat > x.sh <<'EOF'\n( cd a && go vet ./... && go test ./... )\ngit status; npm test\nEOF\nchmod +x x.sh", "none", ""},
+		{"git commit -F - <<'EOF'\nFix the parser\nEOF\ngit status", "none", ""},
+		{`grep x <<< "a && git status"`, "none", ""},
+
 		// Commands that run until stopped, or print another program's output, are left alone.
 		{"npm run dev", "none", ""},
 		{"pnpm dev", "none", ""},

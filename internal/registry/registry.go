@@ -159,6 +159,11 @@ func Rewrite(input string, opts Options) Outcome {
 	if cmd == "" {
 		return Outcome{Kind: "none"}
 	}
+	// A heredoc or here-string is text, like a script or a commit message being written:
+	// splitting it at && or ; and rewriting the pieces would change that text.
+	if strings.Contains(cmd, "<<") {
+		return Outcome{Kind: "none"}
+	}
 	segs, seps, ok := splitOperators(cmd)
 	if !ok {
 		return Outcome{Kind: "none"} // unbalanced quotes - don't risk a bad rewrite
