@@ -237,6 +237,11 @@ func main() {
 	}
 
 	filtered := neverBigger(handler.Filtered, handler.Raw)
+	if handler.Exit != 0 && strings.HasPrefix(strings.TrimSpace(filtered), "✓") {
+		// A summary that reports success for a command that failed is wrong: show the
+		// command's own output instead.
+		filtered = util.FocusLines(strings.TrimSpace(util.StripAnsi(handler.Raw)), 150)
+	}
 	if run.Interrupted {
 		// The handler's summary would describe a run that never finished; show what the
 		// command printed before it was stopped instead.

@@ -39,7 +39,7 @@ func HandleMoreTests(runner string, args []string, ultra bool) Result {
 				filtered = "✓ tests passed"
 			}
 		} else {
-			filtered = raw
+			filtered = failureOutput(r, raw)
 		}
 	}
 	cmdType := runner
@@ -54,7 +54,7 @@ var (
 	tmPassedRe   = regexp.MustCompile(`(\d+)\s+passed`)
 	tmErrorRe    = regexp.MustCompile(`(\d+)\s+error`)
 	tmFlakyRe    = regexp.MustCompile(`(\d+)\s+flaky`)
-	pyFailNameRe = regexp.MustCompile(`(?m)^FAILED\s+(\S+)`)
+	pyFailNameRe = regexp.MustCompile(`(?m)^(?:FAILED|ERROR)\s+(\S+)(?:\s+-\s+(.+))?$`)
 	rspecCntRe   = regexp.MustCompile(`(\d+)\s+examples?,\s+(\d+)\s+failures?`)
 	rspecNameRe  = regexp.MustCompile(`(?m)^rspec\s+(\S+)\s+#\s+(.+)$`)
 	miniCntRe    = regexp.MustCompile(`(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?`)
@@ -96,7 +96,11 @@ func summarizePytest(raw string, ultra bool, execMs int) string {
 	}
 	var names []string
 	for _, m := range pyFailNameRe.FindAllStringSubmatch(clean, -1) {
-		names = append(names, m[1])
+		name := m[1]
+		if m[2] != "" {
+			name += " - " + util.ClipLine(strings.TrimSpace(m[2]), 200)
+		}
+		names = append(names, name)
 	}
 	return failBlock(failed+errors, passed, total, names, ultra)
 }

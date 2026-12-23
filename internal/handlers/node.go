@@ -20,16 +20,18 @@ func HandleNode(pm string, args []string, ultra bool) Result {
 	filtered := ""
 
 	switch {
-	case sub == "install" || sub == "i" || sub == "add" || (pm == "yarn" && sub == ""):
+	case sub == "install" || sub == "i" || sub == "add" || sub == "ci" || (pm == "yarn" && sub == ""):
 		filtered = filterInstall(raw, ultra)
 	case sub == "list" || sub == "ls":
 		filtered = filterList(raw, ultra)
 	case sub == "outdated":
 		filtered = filterOutdated(raw, ultra)
-	case sub == "run" || sub == "run-script" || (pm == "yarn" && sub != "install"):
+	case sub == "run" || sub == "run-script" || sub == "test" || sub == "t" || sub == "tst" || (pm == "yarn" && sub != "install"):
 		filtered = filterRun(raw, r.ExitCode, ultra)
+	case r.ExitCode != 0:
+		filtered = failureOutput(r, raw)
 	default:
-		filtered = util.Truncate(strings.TrimSpace(util.StripAnsi(raw)), 30)
+		filtered = util.HeadTail(strings.TrimSpace(util.StripAnsi(raw)), 40, 15)
 	}
 
 	cmdType := pm + " " + sub
@@ -194,5 +196,5 @@ func filterRun(raw string, exitCode int, ultra bool) string {
 	if ultra {
 		return "✗"
 	}
-	return util.Truncate(clean, 30)
+	return util.FocusLines(strings.TrimSpace(clean), failureLines)
 }

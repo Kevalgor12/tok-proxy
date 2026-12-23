@@ -3,10 +3,12 @@
 package handlers
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/run"
+	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
 type Result struct {
@@ -31,14 +33,27 @@ func combined(r run.Result) string {
 	}
 }
 
+// failureLines caps what a failing command shows: its start, its end, and the lines that
+// look like errors in between.
+const failureLines = 150
+
+// failureOutput is what a failing command shows when no handler summary applies.
+func failureOutput(r run.Result, raw string) string {
+	clean := strings.TrimSpace(util.StripAnsi(raw))
+	if clean == "" {
+		return fmt.Sprintf("failed (exit %d)", r.ExitCode)
+	}
+	return util.FocusLines(clean, failureLines)
+}
+
 // finalize applies the shared fallback: an empty filtered output becomes "ok" on success,
-// or the error text on failure.
+// or the command's output (start, end, and error lines) on failure.
 func finalize(filtered string, r run.Result, raw, cmdType string) Result {
 	if filtered == "" {
 		if r.ExitCode == 0 {
 			filtered = "ok"
 		} else {
-			filtered = strings.TrimSpace(firstNonEmpty(r.Stderr, raw))
+			filtered = failureOutput(r, raw)
 		}
 	}
 	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: cmdType, ExecMs: r.ExecMs}
@@ -51,7 +66,7 @@ func finalizeRaw(filtered string, r run.Result, raw, cmdType string) Result {
 		if r.ExitCode == 0 {
 			filtered = "ok"
 		} else {
-			filtered = raw
+			filtered = failureOutput(r, raw)
 		}
 	}
 	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: cmdType, ExecMs: r.ExecMs}

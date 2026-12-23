@@ -61,10 +61,7 @@ var (
 
 func summarizeGoTest(raw string, ultra bool, execMs int) string {
 	clean := util.StripAnsi(raw)
-	var failNames []string
-	for _, m := range goFailNameRe.FindAllStringSubmatch(clean, -1) {
-		failNames = append(failNames, m[1])
-	}
+	failNames := goFailNameRe.FindAllStringSubmatch(clean, -1)
 	okPkgs := len(goOkPkgRe.FindAllString(clean, -1))
 	failPkgs := len(goFailPkgRe.FindAllString(clean, -1))
 
@@ -77,15 +74,55 @@ func summarizeGoTest(raw string, ultra bool, execMs int) string {
 	if ultra {
 		return fmt.Sprintf("✗%d", len(failNames))
 	}
+	if len(failNames) == 0 {
+		// A package failed without a failing test: a build error or a panic. Show it.
+		return util.FocusLines(strings.TrimSpace(clean), failureLines)
+	}
 	out := []string{
 		fmt.Sprintf("%d failed %s in %d %s:",
 			len(failNames), plural(len(failNames), "test", "tests"), failPkgs, plural(failPkgs, "package", "packages")),
-		"",
 	}
-	for _, n := range limit(failNames, 20) {
-		out = append(out, "  ✗ "+n)
+	for _, f := range limit(goTestFailures(clean), 20) {
+		out = append(out, "", "  ✗ "+f.name)
+		for _, m := range f.messages {
+			out = append(out, "    "+util.ClipLine(m, 200))
+		}
+	}
+	if okPkgs > 0 {
+		out = append(out, "", fmt.Sprintf("%d %s passed", okPkgs, plural(okPkgs, "package", "packages")))
 	}
 	return strings.Join(out, "\n")
+}
+
+type goFailure struct {
+	name     string
+	messages []string
+}
+
+// goTestFailures pairs each "--- FAIL: TestX" with the indented lines under it, which hold
+// the test's own messages ("x_test.go:12: got 1, want 2"), up to six per test.
+func goTestFailures(clean string) []goFailure {
+	var out []goFailure
+	var cur *goFailure
+	for _, line := range strings.Split(clean, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if m := goFailNameRe.FindStringSubmatch(line); m != nil {
+			out = append(out, goFailure{name: m[1]})
+			cur = &out[len(out)-1]
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "--- ") {
+			if len(cur.messages) < 6 {
+				cur.messages = append(cur.messages, strings.TrimSpace(line))
+			}
+			continue
+		}
+		cur = nil
+	}
+	return out
 }
 
 func summarizeCargoTest(raw string, ultra bool, execMs int) string {

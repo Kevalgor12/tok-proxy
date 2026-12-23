@@ -38,7 +38,7 @@ func HeadTail(text string, maxLines, head int) string {
 	return strings.Join(out, "\n")
 }
 
-var errorLineRe = regexp.MustCompile(`(?i)(\berror\b|\berr!|\bfail(ed|ure|ures|ing)?\b|\bexception\b|\bpanic\b|traceback|\bassert|\bexpected\b|\breceived\b|✗|×|✘)`)
+var errorLineRe = regexp.MustCompile(`(?i)(\berror\b|\berr!|\bfail(ed|ure|ures|ing)?\b|\bexception\b|\bpanic\b|traceback|\bassert|\bexpected\b|\breceived\b|✗|×|✘|✕|●)`)
 
 // FocusLines shortens long output to about maxLines lines while keeping what matters when
 // something went wrong: the first few lines, every line that looks like an error (plus the
