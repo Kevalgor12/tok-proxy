@@ -3,13 +3,13 @@
 tok has been rewritten from Node/TypeScript to Go: a single native binary instead of a
 bundled Node runtime, with the same behavior, CLI, and hook protocol.
 
-**Status: complete.** All 10 phases are done - 13 `internal` packages plus `cmd/tok`, pure
+**Status: complete.** All 10 phases are done - 14 `internal` packages plus `cmd/tok`, pure
 standard library (`go.mod` has no `require`s), and the Node source has been removed.
 
 ## Why
 
-- **Size:** the Node build was ~55 MB (bundled runtime). A Go binary is ~5-8 MB.
-- **No runtime:** Go compiles to a static binary. No Node, no pkg, no `~/.local` PATH games.
+- **Size:** the Node build was ~55 MB (bundled runtime). A Go binary is 4 to 5 MB.
+- **No runtime:** Go compiles to a single binary. No Node, no pkg.
 - **Cross-compile:** `GOOS`/`GOARCH` builds all five platform binaries from one machine, so
   the release drops pkg, the scarce Intel-mac runner, and the arm64 cross-build limits.
 - **Zero dependencies:** the whole tool fits the standard library. `go.mod` has no requires.
@@ -23,20 +23,21 @@ cmd/tok/main.go          entry point + command dispatch (wiring only)
 internal/
   constants/             version, exit-code protocol
   config/                typed config: defaults, load/merge, env overrides
-  store/                 local NDJSON/JSON store (savings, AI usage, cache, meta)
-  run/                   execute real commands, capture output, tee failures
+  store/                 local NDJSON/JSON store (savings, AI usage, cache, sessions, meta)
+  cache/                 output cache: the "unchanged" marker for repeated reads
+  run/                   execute real commands, capture output, save full output that tok cut
   filter/                compression primitives (dedup, strip-ansi, truncate, code)
   registry/              command-rewrite rules + the exit-code protocol
-  hook/                  the Node-free `tok hook claude` PreToolUse hook
+  hook/                  the hooks each AI tool runs, and the permission rules they respect
   handlers/              per-command output compressors (git, docker, gh, files, ...)
   analytics/             gain, stats, econ, session, discover
   usage/                 AI-usage ingestion (Claude Code logs, ccusage)
-  install/               init: detect AI tools, wire hooks, awareness files
+  install/               init: detect AI tools, add or remove hooks and rule files
   doctor/                doctor, verify, hook-test
   util/                  generic helpers: numbers, dates, tokens, paths, files
 ```
 
-No external frameworks. Stdlib `flag` + `os/exec` + `encoding/json` cover a CLI of this
+No external frameworks. `os/exec`, `encoding/json`, and a small flag parser cover a CLI of this
 shape; cobra would add a dependency and binary weight for a flat `tok <cmd> [args]`
 surface that doesn't need it.
 
@@ -56,7 +57,7 @@ earlier ones.
 | 6 | More handlers | docker, gh, infra, http, lang, build, pkg, tests, lint |
 | 7 | Analytics | `internal/analytics`, `internal/usage` |
 | 8 | Install + diagnostics | `internal/install`, `internal/doctor` |
-| 9 | CLI wiring | full dispatch + help + global flags in `cmd/tok` |
+| 9 | CLI wiring | full dispatch + help + global flags in `cmd/tok`, `internal/cache` |
 | 10 | Release + cleanup | Go cross-compile workflow, installers, README; remove Node source |
 
 The Node source stayed in place until phase 10 so nothing broke mid-migration; that phase
