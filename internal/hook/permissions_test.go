@@ -206,9 +206,9 @@ func TestHookDecisionReadRuleForms(t *testing.T) {
 	}{
 		{"./My Keys/**", `grep KEY "my keys/prod.txt"`, true},
 		{"./My Keys/**", `grep KEY m*s/prod.txt`, true},
-		{"./app/(private)/**", "grep x 'app/(private)/a.txt'", true},
-		{`./app/\(private\)/**`, "grep x 'app/(private)/a.txt'", true},
-		{`./app/\(private\)/**`, "grep x b.txt", false},
+		{"./app/(members)/**", "grep x 'app/(members)/a.txt'", true},
+		{`./app/\(members\)/**`, "grep x 'app/(members)/a.txt'", true},
+		{`./app/\(members\)/**`, "grep x b.txt", false},
 		{`./se\crets/**`, "grep x secrets/a.txt", true},
 		{"./R&D/**", "grep x 'R&D/a.txt'", true},
 		{"./a,b/**", "grep x a,b/a.txt", true},
