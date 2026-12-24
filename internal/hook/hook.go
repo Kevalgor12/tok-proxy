@@ -38,12 +38,9 @@ func DebugLog(payload string, rewrote bool) {
 	if tool == "" {
 		tool = "?"
 	}
-	// Log only the leading program token (git, npm, cd, ...), never the full command or args -
+	// Log only the name of the leading program (git, npm, cd, ...), never the full command or args -
 	// consistent with tok's promise to store command types, not command contents.
-	prog := strings.TrimSpace(obj.ToolInput.Command)
-	if i := strings.IndexAny(prog, " \t\n"); i >= 0 {
-		prog = prog[:i]
-	}
+	prog := registry.LeadingProgram(obj.ToolInput.Command)
 	appendDebugLine(dir, fmt.Sprintf("%s tool=%s rewrote=%v prog=%s", util.NowIso(), tool, rewrote, prog))
 }
 
@@ -89,10 +86,7 @@ func DebugLogAgent(agent, payload string, acted bool) {
 	if cmd == "" {
 		cmd = obj.ToolCall.Args.CommandLine
 	}
-	prog := strings.TrimSpace(cmd)
-	if i := strings.IndexAny(prog, " \t\n"); i >= 0 {
-		prog = prog[:i]
-	}
+	prog := registry.LeadingProgram(cmd)
 	appendDebugLine(dir, fmt.Sprintf("%s tool=%s acted=%v prog=%s", util.NowIso(), agent, acted, prog))
 }
 

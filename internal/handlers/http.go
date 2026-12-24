@@ -135,7 +135,7 @@ func HandleEnv(args []string, ultra bool) Result {
 	if filtered == "" {
 		filtered = "ok"
 	}
-	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "env", ExecMs: r.ExecMs}
+	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "env", ExecMs: r.ExecMs, Private: len(keys) > 0}
 }
 
 func summarizeBody(body string, ultra bool) string {

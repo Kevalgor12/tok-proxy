@@ -21,6 +21,9 @@ type Result struct {
 	// is on tok's own stderr. It is used when a pipe after tok cuts tok's output by lines:
 	// without tok the command's stderr would not pass through that pipe either.
 	Stderr string
+	// Private marks a result that leaves out part of Raw on purpose, like the values of
+	// environment variables, so Raw must not be shown or saved in its place.
+	Private bool
 }
 
 // combined joins stdout and stderr the way the handlers treat their "raw" input.

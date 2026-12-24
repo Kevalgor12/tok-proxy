@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,57 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
 )
+
+// TestMain lets a test run this binary as tok itself.
+func TestMain(m *testing.M) {
+	if os.Getenv("TOK_TEST_MAIN") == "1" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// runTok runs tok with its own data folder and returns what it printed and the folder.
+func runTok(t *testing.T, args ...string) (out, dataDir string) {
+	t.Helper()
+	dataDir = t.TempDir()
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "TOK_TEST_MAIN=1", "TOK_HOME="+dataDir)
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tok %v: %v\n%s", args, err, b)
+	}
+	return string(b), dataDir
+}
+
+func TestValuesStayHidden(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "d.json")
+	if err := os.WriteFile(file, []byte(`{"key":"fakevalue"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := [][]string{{"json", file}, {"-vv", "json", file}}
+	if _, err := exec.LookPath("env"); err == nil {
+		calls = append(calls, []string{"env", "-i", "key=fakevalue"}, []string{"-vv", "env", "-i", "key=fakevalue"})
+	}
+	for _, args := range calls {
+		if out, _ := runTok(t, args...); strings.Contains(out, "fakevalue") || !strings.Contains(out, "key") {
+			t.Errorf("tok %v:\n%s", args, out)
+		}
+	}
+}
+
+func TestOnlyTheProgramNameIsRecorded(t *testing.T) {
+	program, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"proxy", program}, {"err", program}, {"summary", program}, {program}} {
+		_, dataDir := runTok(t, args...)
+		b, _ := os.ReadFile(filepath.Join(dataDir, "commands.ndjson"))
+		if row := string(b); !strings.Contains(row, "test") || strings.ContainsAny(row, `/\`) {
+			t.Errorf("tok %s recorded %s", args[0], row)
+		}
+	}
+}
 
 func TestParseGlobalFlags(t *testing.T) {
 	f, rest := parseGlobalFlags([]string{"-u", "--no-cache", "git", "status"})

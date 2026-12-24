@@ -84,13 +84,13 @@ func HandleJson(args []string, _ bool) Result {
 	}
 	var parsed any
 	if json.Unmarshal([]byte(raw), &parsed) != nil {
-		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, CmdType: "json", ExecMs: since(start)}
+		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
 	}
 	b, err := json.MarshalIndent(filter.ExtractStructure(parsed), "", "  ")
 	if err != nil {
-		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, CmdType: "json", ExecMs: since(start)}
+		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
 	}
-	return Result{Filtered: string(b), Exit: 0, Raw: raw, CmdType: "json", ExecMs: since(start)}
+	return Result{Filtered: string(b), Exit: 0, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

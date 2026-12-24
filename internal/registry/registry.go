@@ -542,6 +542,22 @@ func ProgramName(token string) string {
 	return t
 }
 
+// programNameRe matches a name that holds nothing but the program itself.
+var programNameRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
+
+// LeadingProgram returns the name of the first program in cmd, without its folder or any env
+// assignment before it, or "?" when the shell would have to work it out.
+func LeadingProgram(cmd string) string {
+	prefix, core := splitPrefix(strings.TrimSpace(cmd))
+	core, _, _ = strings.Cut(core, "\n")
+	program, _ := firstToken(core)
+	name := ProgramName(program)
+	if strings.ContainsAny(prefix, "$`") || !programNameRe.MatchString(name) {
+		return "?"
+	}
+	return name
+}
+
 // splitOperators splits cmd on the top-level sequential operators && || ; while respecting
 // single/double quotes and backslash escapes, so a separator inside a quoted argument is not
 // treated as a split point. It returns the segments, the separators between them

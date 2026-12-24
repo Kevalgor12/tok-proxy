@@ -224,3 +224,24 @@ func TestExplain(t *testing.T) {
 		}
 	}
 }
+
+func TestLeadingProgram(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"git status":                        "git",
+		"  npm\tci":                         "npm",
+		"make\ngit push":                    "make",
+		"TOKEN=abc git push":                "git",
+		"A=1 TOKEN='a b' timeout 5 npm ci":  "npm",
+		"/home/me/bin/deploy.sh --prod":     "deploy.sh",
+		`"C:/Program Files/Git/git.exe" st`: "git",
+		"TOKEN=$(cat key) git push":         "?",
+		"TOKEN=$(cat my key) git push":      "?",
+		"TOKEN=abc":                         "?",
+		"$RUN me":                           "?",
+		"":                                  "?",
+	} {
+		if got := LeadingProgram(cmd); got != want {
+			t.Errorf("LeadingProgram(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+}

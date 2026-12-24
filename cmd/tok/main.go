@@ -274,16 +274,20 @@ func main() {
 		os.Exit(plainExit)
 	}
 
-	filtered := neverBigger(handler.Filtered, handler.Raw)
+	raw := handler.Raw
+	if handler.Private {
+		raw = handler.Filtered
+	}
+	filtered := neverBigger(handler.Filtered, raw)
 	if handler.Exit != 0 && strings.HasPrefix(strings.TrimSpace(filtered), "✓") {
 		// A summary that reports success for a command that failed is wrong: show the
 		// command's own output instead.
-		filtered = util.FocusLines(strings.TrimSpace(util.StripAnsi(handler.Raw)), 150)
+		filtered = util.FocusLines(strings.TrimSpace(util.StripAnsi(raw)), 150)
 	}
 	if run.Interrupted {
 		// The handler's summary would describe a run that never finished; show what the
 		// command printed before it was stopped instead.
-		filtered = strings.TrimSpace(util.FocusLines(util.StripAnsi(handler.Raw), 200)) + "\n[interrupted]"
+		filtered = strings.TrimSpace(util.FocusLines(util.StripAnsi(raw), 200)) + "\n[interrupted]"
 		if handler.Exit <= 0 {
 			handler.Exit = 130
 		}
@@ -300,7 +304,7 @@ func main() {
 	// a run cut short has no full output to save.
 	final := effective
 	if len(windowArgs(flags)) == 0 {
-		final = run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, handler.Raw)
+		final = run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, raw)
 	}
 	if handler.Stderr != "" {
 		// First, as the command's own unbuffered stderr would usually come before the first
@@ -323,7 +327,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n[tok] %s | %.0f%% saved (%d → %d bytes) in %dms\n", handler.CmdType, pct, inBytes, outBytes, handler.ExecMs)
 	}
 	if flags.verbose >= 2 {
-		fmt.Fprintf(os.Stderr, "\n[tok raw output]\n%s\n", handler.Raw)
+		fmt.Fprintf(os.Stderr, "\n[tok raw output]\n%s\n", raw)
 	}
 	if flags.verbose >= 3 {
 		fmt.Fprintf(os.Stderr, "\n[tok debug] tokens saved (est): %d\n", util.BytesToTokens(saved))
@@ -432,14 +436,14 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 			return p("usage: tok err <cmd> [args]", 2)
 		}
 		r := run.Run(cmdArgs[0], cmdArgs[1:])
-		return h(handlers.Result{Filtered: r.Stderr, Exit: r.ExitCode, Raw: rawOf(r), CmdType: "err:" + cmdArgs[0], ExecMs: r.ExecMs})
+		return h(handlers.Result{Filtered: r.Stderr, Exit: r.ExitCode, Raw: rawOf(r), CmdType: "err:" + registry.ProgramName(cmdArgs[0]), ExecMs: r.ExecMs})
 	case "proxy":
 		if len(cmdArgs) == 0 {
 			return p("usage: tok proxy <cmd> [args]", 2)
 		}
 		r := run.Run(cmdArgs[0], cmdArgs[1:])
 		raw := rawOf(r)
-		return h(handlers.Result{Filtered: raw, Exit: r.ExitCode, Raw: raw, CmdType: "proxy:" + cmdArgs[0], ExecMs: r.ExecMs})
+		return h(handlers.Result{Filtered: raw, Exit: r.ExitCode, Raw: raw, CmdType: "proxy:" + registry.ProgramName(cmdArgs[0]), ExecMs: r.ExecMs})
 	case "summary":
 		if len(cmdArgs) == 0 {
 			return p("usage: tok summary <cmd> [args]", 2)
@@ -447,7 +451,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		r := run.Run(cmdArgs[0], cmdArgs[1:])
 		raw := rawOf(r)
 		filtered := util.Truncate(util.StripAnsi(filter.DeduplicateLines(raw)), 30)
-		return h(handlers.Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "summary:" + cmdArgs[0], ExecMs: r.ExecMs})
+		return h(handlers.Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "summary:" + registry.ProgramName(cmdArgs[0]), ExecMs: r.ExecMs})
 
 	case "gain":
 		fmtVal, _ := getKwarg(cmdArgs, "format")
