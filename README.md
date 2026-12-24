@@ -58,7 +58,7 @@ tok always runs the real command and keeps its exit code. It only changes what t
 | ls, cat, grep, find | compact listings, code aware, matched lines grouped by file |
 | docker, kubectl logs | repeated lines removed |
 
-How much you save depends on the output. Long output shrinks a lot, and short output passes through almost unchanged. Some examples, measured on tok's own repository:
+How much you save depends on the output. Long, repetitive output shrinks the most, and short output passes through almost unchanged. Some examples, measured on tok's own repository:
 
 | Command | Before | After | Reduction |
 |---|---|---|---|
@@ -67,6 +67,8 @@ How much you save depends on the output. Long output shrinks a lot, and short ou
 | `git log -20` | 6.7 KB | 1.2 KB | 81% |
 | `cat internal/handlers/git.go` | 20 KB | 5.4 KB | 72% |
 | `ls -la internal/handlers` | 1.7 KB | 0.5 KB | 71% |
+| `git show a511c20` | 13.6 KB | 5.3 KB | 61% |
+| `find . -name '*.go'` | 2.7 KB | 1.7 KB | 35% |
 | `git log --oneline -20` | 1 KB | 1 KB | 0% |
 
 `tok gain` shows the numbers for your own work.
