@@ -26,7 +26,7 @@ func tokRuleText() string {
 		"git, npm/pnpm/yarn, pip/uv/bundle/gem/prisma, tsc, jest/vitest/mocha, pytest/rspec/rake test,",
 		"go, cargo, eslint/prettier/biome, ruff/golangci-lint/rubocop, gh, docker/kubectl,",
 		"pulumi/terraform, curl/wget, ls/cat/grep/find/diff. tok runs the real command and returns a",
-		"compact summary (60-99% fewer tokens) with the exit code and side effects preserved.",
+		"compact summary, often less than half the size, with the exit code and side effects preserved.",
 		"",
 		"Examples: `git status` -> `tok git status`; `npm install` -> `tok npm install`; `tsc` -> `tok tsc`.",
 		"In a compound command, prefix each recognized part: `cd api && npm ci` -> `cd api && tok npm ci`.",

@@ -126,7 +126,7 @@ func checkTokOnPath() []check {
 	}
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return []check{{"ok", "tok on PATH",
-			"not on PATH - fine, hooks call tok by its full path. `npm link` adds a global `tok`.", ""}}
+			"not on PATH - fine, hooks call tok by its full path. Add its folder to PATH to run `tok` yourself.", ""}}
 	}
 	var found []string
 	for _, l := range strings.Split(string(out), "\n") {
