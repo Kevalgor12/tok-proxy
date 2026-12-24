@@ -533,10 +533,10 @@ const initUsage = `usage: tok init [options]
 With no options, sets up every AI tool it finds on this machine.
 
   --claude, --cursor, --copilot, --gemini, --windsurf, --cline, --antigravity
-                 Set up only the tools named
+                 Only the tools named
   --enforce      With --cursor or --windsurf: deny-and-retry guard (experimental)
   --show         Show hook status
-  --uninstall    Remove tok from every tool
+  --uninstall    Remove tok from the tools named, or from every tool
   -h, --help     Print this help`
 
 // parseInitArgs reads the options of tok init. It returns the first argument it doesn't know,
@@ -838,7 +838,7 @@ USAGE INGESTION
 MAINTENANCE
   init [--claude|--cursor|--copilot|--gemini|--windsurf|--cline|--antigravity]
   init [--cursor|--windsurf] --enforce   deny-and-retry guard (experimental)
-  init --uninstall
+  init --uninstall [--claude|--cursor|...]   only the tools named, or every tool
   init --show
   version
 `

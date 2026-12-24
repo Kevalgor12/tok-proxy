@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,5 +116,86 @@ func TestUpsertSessionStartHookKeepsUserHooks(t *testing.T) {
 	}
 	if _, changed := upsertSessionStartHook(out, "NEW hook session-start"); changed {
 		t.Error("a current entry should report no change")
+	}
+}
+
+func TestUninstallOnlyTheToolsNamed(t *testing.T) {
+	const (
+		claude      = ".claude/settings.json"
+		cursor      = ".cursor/hooks.json"
+		copilot     = ".config/Code/User/tok-awareness.md"
+		gemini      = ".gemini/tok-awareness.md"
+		windsurf    = ".codeium/windsurf/memories/global_rules.md"
+		guard       = ".codeium/windsurf/hooks.json"
+		cline       = ".cline/tok-awareness.md"
+		antigravity = ".gemini/config/hooks.json"
+		oldRule     = ".gemini/AGENTS.md"
+	)
+	files := []string{claude, cursor, copilot, gemini, windsurf, guard, cline, antigravity, oldRule}
+	for name, tc := range map[string]struct {
+		opts    InitOptions
+		changed []string
+		says    string
+	}{
+		"claude":          {InitOptions{Claude: true}, []string{claude}, "Cursor reads this hook too"},
+		"cursor":          {InitOptions{Cursor: true}, []string{cursor}, "tok init --uninstall --claude"},
+		"claude, cursor":  {InitOptions{Claude: true, Cursor: true}, []string{claude, cursor}, ""},
+		"copilot":         {InitOptions{Copilot: true}, []string{copilot}, ""},
+		"gemini":          {InitOptions{Gemini: true}, []string{gemini}, ""},
+		"windsurf":        {InitOptions{Windsurf: true}, []string{windsurf, guard}, ""},
+		"cline":           {InitOptions{Cline: true}, []string{cline}, ""},
+		"antigravity":     {InitOptions{Antigravity: true}, []string{antigravity, oldRule}, ""},
+		"every tool":      {InitOptions{}, files, ""},
+		"gemini, copilot": {InitOptions{Gemini: true, Copilot: true}, []string{copilot, gemini}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			for _, v := range []string{"HOME", "USERPROFILE"} {
+				t.Setenv(v, home)
+			}
+			t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+			t.Setenv("TOK_HOME", t.TempDir())
+			for _, dir := range []string{".claude", ".cursor", ".config/Code", ".gemini", ".codeium/windsurf", ".cline"} {
+				if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func() map[string]string {
+				all := map[string]string{}
+				for _, f := range files {
+					b, _ := os.ReadFile(filepath.Join(home, f))
+					all[f] = string(b)
+				}
+				return all
+			}
+			s := store.Open()
+			RunInit(s, InitOptions{Enforce: true})
+			upsertRulesBlock(filepath.Join(home, oldRule))
+			before := read()
+			for f, text := range before {
+				if text == "" {
+					t.Fatalf("init wrote nothing to %s", f)
+				}
+			}
+
+			opts := tc.opts
+			opts.Uninstall = true
+			out := RunInit(s, opts)
+			var changed []string
+			for f, text := range read() {
+				if text != before[f] {
+					changed = append(changed, f)
+				}
+			}
+			if want := slices.Sorted(slices.Values(tc.changed)); !slices.Equal(slices.Sorted(slices.Values(changed)), want) {
+				t.Errorf("changed %v, want %v", changed, want)
+			}
+			if !strings.HasPrefix(out, "Removed:") || strings.Count(out, "  - ") != len(tc.changed) {
+				t.Errorf("output does not list %d removals:\n%s", len(tc.changed), out)
+			}
+			if tc.says == "" && strings.Contains(out, "\n\n") || !strings.Contains(out, tc.says) {
+				t.Errorf("note about the shared hook, want %q:\n%s", tc.says, out)
+			}
+		})
 	}
 }

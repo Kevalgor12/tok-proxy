@@ -280,6 +280,7 @@ These feed `tok stats` and `tok econ`.
 | `tok init` | Detect all tools and set up hooks |
 | `tok init --claude / --cursor / --copilot / --gemini / --windsurf / --cline / --antigravity` | Set up one tool |
 | `tok init --uninstall` | Remove all hooks |
+| `tok init --uninstall --gemini` | Remove tok from one tool |
 | `tok init --show` | Show hook status |
 | `tok version` | Version and local row counts |
 
@@ -322,6 +323,8 @@ You can remove tok completely from any OS. Remove the hooks first, then delete t
 ```bash
 tok init --uninstall
 ```
+
+To remove tok from one tool only, name it, for example `tok init --uninstall --gemini`. Cursor and Claude Code share one hook, so `--uninstall --claude` turns tok off in both.
 
 **2. Delete the local data and config.**
 

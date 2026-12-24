@@ -133,6 +133,7 @@ func TestParseInitArgs(t *testing.T) {
 		{"--copilot --gemini --cline --antigravity", install.InitOptions{Copilot: true, Gemini: true, Cline: true, Antigravity: true}},
 		{"--show", install.InitOptions{Show: true}},
 		{"--uninstall", install.InitOptions{Uninstall: true}},
+		{"--uninstall --claude", install.InitOptions{Uninstall: true, Claude: true}},
 	} {
 		if got, unknown := parseInitArgs(strings.Fields(tc.args)); got != tc.want || unknown != "" {
 			t.Errorf("init %s = %+v, unknown %q", tc.args, got, unknown)

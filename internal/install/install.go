@@ -52,6 +52,11 @@ var (
 	reTokRewrite   = regexp.MustCompile(`\btok\b[^\n]*\brewrite\b`)
 )
 
+// namesTool reports whether opts picks out any tool.
+func (o InitOptions) namesTool() bool {
+	return o.Claude || o.Cursor || o.Copilot || o.Gemini || o.Windsurf || o.Cline || o.Antigravity
+}
+
 // RunInit installs, shows, or uninstalls tok's hooks. With no per-tool flag it targets every
 // detected tool.
 func RunInit(s *store.Store, opts InitOptions) string {
@@ -59,10 +64,10 @@ func RunInit(s *store.Store, opts InitOptions) string {
 		return showHookStatus()
 	}
 	if opts.Uninstall {
-		return uninstallAll()
+		return uninstall(opts)
 	}
 
-	all := !opts.Claude && !opts.Cursor && !opts.Copilot && !opts.Gemini && !opts.Windsurf && !opts.Cline && !opts.Antigravity
+	all := !opts.namesTool()
 
 	var results []installResult
 	if all || opts.Claude {
@@ -546,57 +551,87 @@ func installCline() installResult {
 	return installResult{tool: "Cline / Roo Code", status: okStatus(ok), detail: "v" + constants.Version, mode: "instruction"}
 }
 
-func uninstallAll() string {
-	var removed []string
-	add := func(label string, ok bool) {
+// uninstall removes tok from the tools named in opts, or from all of them when none is named.
+func uninstall(opts InitOptions) string {
+	all := !opts.namesTool()
+	var removed, notes []string
+	remove := func(label string, ok bool) {
 		if ok {
 			removed = append(removed, label)
 		}
 	}
-
-	claudePre := filepath.Join(home(), ".claude", "hooks", "tok-rewrite.sh")
-	claudePost := filepath.Join(home(), ".claude", "hooks", "tok-usage.sh")
-	add(claudePre, tryUnlink(claudePre))
-	add(claudePost, tryUnlink(claudePost))
-
+	cursorDir := filepath.Join(home(), ".cursor")
 	claudeSettings := filepath.Join(home(), ".claude", "settings.json")
-	add(claudeSettings+" (tok entries)", removeFromClaudeSettings(claudeSettings))
 
-	cursorScript := filepath.Join(home(), ".cursor", "hooks", "tok-rewrite.sh")
-	add(cursorScript, tryUnlink(cursorScript))
-	cursorCfg := filepath.Join(home(), ".cursor", "hooks.json")
-	add(cursorCfg+" (tok entries)", removeFromCursor(cursorCfg))
-	add(cursorCfg+" (guard)", removeCursorGuard(cursorCfg))
-	cursorRule := filepath.Join(home(), ".cursor", "rules", "tok.mdc")
-	add(cursorRule, tryUnlink(cursorRule))
-
-	// Antigravity: transparent PreToolUse hook, plus any older instruction rule.
-	antigravityRules := filepath.Join(home(), ".gemini", "AGENTS.md")
-	add(antigravityRules+" (tok rule)", removeRulesBlock(antigravityRules))
-	add(filepath.Join(home(), ".gemini", "config", "hooks.json")+" (hook)", removeAntigravityHook(filepath.Join(home(), ".gemini", "config", "hooks.json")))
-	// Windsurf: instruction rule plus any deny-and-retry guard from --enforce.
-	windsurfRules := filepath.Join(home(), ".codeium", "windsurf", "memories", "global_rules.md")
-	add(windsurfRules+" (tok rule)", removeRulesBlock(windsurfRules))
-	add(filepath.Join(home(), ".codeium", "windsurf", "hooks.json")+" (guard)", removeWindsurfGuard(filepath.Join(home(), ".codeium", "windsurf", "hooks.json")))
-
-	awareness := [][2]string{
-		{"VS Code (Linux)", filepath.Join(home(), ".config", "Code", "User", awarenessFilename)},
-		{"VS Code (mac)", filepath.Join(home(), "Library", "Application Support", "Code", "User", awarenessFilename)},
-		{"VS Code (win)", filepath.Join(os.Getenv("APPDATA"), "Code", "User", awarenessFilename)},
-		{"Gemini", filepath.Join(home(), ".gemini", awarenessFilename)},
-		{"Windsurf", filepath.Join(home(), ".codeium", "windsurf", awarenessFilename)},
-		{"Cline", filepath.Join(home(), ".cline", awarenessFilename)},
+	if all || opts.Claude {
+		for _, name := range []string{"tok-rewrite.sh", "tok-usage.sh"} {
+			script := filepath.Join(home(), ".claude", "hooks", name)
+			remove(script, tryUnlink(script))
+		}
+		found := removeFromClaudeSettings(claudeSettings)
+		remove(claudeSettings+" (tok entries)", found)
+		if found && !all && !opts.Cursor && util.FileExists(cursorDir) {
+			notes = append(notes, "Cursor reads this hook too, so tok no longer rewrites commands there either.")
+		}
 	}
-	for _, t := range awareness {
-		add(t[0]+": "+t[1], tryUnlink(t[1]))
+	if all || opts.Cursor {
+		script := filepath.Join(cursorDir, "hooks", "tok-rewrite.sh")
+		remove(script, tryUnlink(script))
+		cfg := filepath.Join(cursorDir, "hooks.json")
+		remove(cfg+" (tok entries)", removeFromCursor(cfg))
+		remove(cfg+" (guard)", removeCursorGuard(cfg))
+		rule := filepath.Join(cursorDir, "rules", "tok.mdc")
+		remove(rule, tryUnlink(rule))
+		if !all && !opts.Claude && hook.ReadRegisteredClaudeCommand() != "" {
+			notes = append(notes, "Cursor also reads Claude Code's hook, which is still in "+claudeSettings+".",
+				"To remove it from both: tok init --uninstall --claude")
+		}
+	}
+	if all || opts.Antigravity {
+		// The transparent PreToolUse hook, plus any older instruction rule.
+		rules := filepath.Join(home(), ".gemini", "AGENTS.md")
+		remove(rules+" (tok rule)", removeRulesBlock(rules))
+		cfg := filepath.Join(home(), ".gemini", "config", "hooks.json")
+		remove(cfg+" (hook)", removeAntigravityHook(cfg))
+	}
+	if all || opts.Windsurf {
+		// The instruction rule, plus any deny-and-retry guard from --enforce.
+		dir := filepath.Join(home(), ".codeium", "windsurf")
+		rules := filepath.Join(dir, "memories", "global_rules.md")
+		remove(rules+" (tok rule)", removeRulesBlock(rules))
+		cfg := filepath.Join(dir, "hooks.json")
+		remove(cfg+" (guard)", removeWindsurfGuard(cfg))
+		awareness := filepath.Join(dir, awarenessFilename)
+		remove("Windsurf: "+awareness, tryUnlink(awareness))
+	}
+	if all || opts.Copilot {
+		for _, dir := range [][2]string{
+			{"VS Code (Linux)", filepath.Join(home(), ".config")},
+			{"VS Code (mac)", filepath.Join(home(), "Library", "Application Support")},
+			{"VS Code (win)", os.Getenv("APPDATA")},
+		} {
+			file := filepath.Join(dir[1], "Code", "User", awarenessFilename)
+			remove(dir[0]+": "+file, tryUnlink(file))
+		}
+	}
+	if all || opts.Gemini {
+		file := filepath.Join(home(), ".gemini", awarenessFilename)
+		remove("Gemini: "+file, tryUnlink(file))
+	}
+	if all || opts.Cline {
+		file := filepath.Join(home(), ".cline", awarenessFilename)
+		remove("Cline: "+file, tryUnlink(file))
 	}
 
-	if len(removed) == 0 {
-		return "Nothing to uninstall."
+	out := []string{"Nothing to uninstall."}
+	if len(removed) > 0 {
+		out = []string{"Removed:"}
+		for _, r := range removed {
+			out = append(out, "  - "+r)
+		}
 	}
-	out := []string{"Removed:"}
-	for _, r := range removed {
-		out = append(out, "  - "+r)
+	if len(notes) > 0 {
+		out = append(append(out, ""), notes...)
 	}
 	return strings.Join(out, "\n")
 }
