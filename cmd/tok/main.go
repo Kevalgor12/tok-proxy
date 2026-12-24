@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -499,14 +500,14 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		out, code := doctor.RunHookTest("")
 		return p(out, code)
 	case "init":
-		return p(install.RunInit(db, install.InitOptions{
-			Claude: hasFlag(cmdArgs, "claude"), Cursor: hasFlag(cmdArgs, "cursor"),
-			Copilot: hasFlag(cmdArgs, "copilot"), Gemini: hasFlag(cmdArgs, "gemini"),
-			Windsurf: hasFlag(cmdArgs, "windsurf"), Cline: hasFlag(cmdArgs, "cline"),
-			Antigravity: hasFlag(cmdArgs, "antigravity"),
-			Enforce:     hasFlag(cmdArgs, "enforce"),
-			Uninstall:   hasFlag(cmdArgs, "uninstall"), Show: hasFlag(cmdArgs, "show"),
-		}), 0)
+		if slices.Contains(cmdArgs, "--help") || slices.Contains(cmdArgs, "-h") {
+			return p(initUsage, 0)
+		}
+		opts, unknown := parseInitArgs(cmdArgs)
+		if unknown != "" {
+			return p("tok init: unknown option "+unknown+", nothing was changed\n\n"+initUsage, 2)
+		}
+		return p(install.RunInit(db, opts), 0)
 	case "version":
 		c := db.RowCounts()
 		return p(strings.Join([]string{
@@ -525,6 +526,49 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		}
 		return h(handlers.Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: command, ExecMs: r.ExecMs})
 	}
+}
+
+const initUsage = `usage: tok init [options]
+
+With no options, sets up every AI tool it finds on this machine.
+
+  --claude, --cursor, --copilot, --gemini, --windsurf, --cline, --antigravity
+                 Set up only the tools named
+  --enforce      With --cursor or --windsurf: deny-and-retry guard (experimental)
+  --show         Show hook status
+  --uninstall    Remove tok from every tool
+  -h, --help     Print this help`
+
+// parseInitArgs reads the options of tok init. It returns the first argument it doesn't know,
+// because init without a tool named sets up all of them.
+func parseInitArgs(args []string) (opts install.InitOptions, unknown string) {
+	for _, a := range args {
+		switch a {
+		case "--claude":
+			opts.Claude = true
+		case "--cursor":
+			opts.Cursor = true
+		case "--copilot":
+			opts.Copilot = true
+		case "--gemini":
+			opts.Gemini = true
+		case "--windsurf":
+			opts.Windsurf = true
+		case "--cline":
+			opts.Cline = true
+		case "--antigravity":
+			opts.Antigravity = true
+		case "--enforce":
+			opts.Enforce = true
+		case "--uninstall":
+			opts.Uninstall = true
+		case "--show":
+			opts.Show = true
+		default:
+			return install.InitOptions{}, a
+		}
+	}
+	return opts, ""
 }
 
 func dispatchUsage(db *store.Store, cfg config.Config, cmdArgs []string) (handlers.Result, bool, string, int) {

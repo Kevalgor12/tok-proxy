@@ -1,10 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
+	"github.com/Kevalgor12/tok-proxy/internal/install"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
+	"github.com/Kevalgor12/tok-proxy/internal/store"
 )
 
 func TestParseGlobalFlags(t *testing.T) {
@@ -114,6 +119,57 @@ func TestHelpText(t *testing.T) {
 		if !strings.Contains(h, want) {
 			t.Errorf("help missing %q", want)
 		}
+	}
+}
+
+func TestParseInitArgs(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want install.InitOptions
+	}{
+		{"", install.InitOptions{}},
+		{"--claude", install.InitOptions{Claude: true}},
+		{"--cursor --windsurf --enforce", install.InitOptions{Cursor: true, Windsurf: true, Enforce: true}},
+		{"--copilot --gemini --cline --antigravity", install.InitOptions{Copilot: true, Gemini: true, Cline: true, Antigravity: true}},
+		{"--show", install.InitOptions{Show: true}},
+		{"--uninstall", install.InitOptions{Uninstall: true}},
+	} {
+		if got, unknown := parseInitArgs(strings.Fields(tc.args)); got != tc.want || unknown != "" {
+			t.Errorf("init %s = %+v, unknown %q", tc.args, got, unknown)
+		}
+	}
+}
+
+func TestInitChangesNothingOnHelpOrUnknownOption(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(name, home)
+	}
+	t.Setenv("TOK_HOME", filepath.Join(home, ".tok"))
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	for _, tc := range []struct {
+		args string
+		code int
+	}{
+		{"--help", 0}, {"-h", 0}, {"--claude --help", 0}, {"--uninstall -h", 0},
+		{"--claud", 2}, {"claude", 2}, {"--claude=true", 2}, {"--claude --nope", 2}, {"-help", 2},
+	} {
+		_, _, out, code := dispatch(store.Open(), config.Load(), globalFlags{}, "init", strings.Fields(tc.args))
+		if code != tc.code || !strings.Contains(out, "usage: tok init") {
+			t.Errorf("init %s: exit %d, want %d:\n%s", tc.args, code, tc.code, out)
+		}
+		if _, err := os.Stat(settings); !os.IsNotExist(err) {
+			t.Fatalf("init %s wrote %s", tc.args, settings)
+		}
+	}
+	if _, _, _, code := dispatch(store.Open(), config.Load(), globalFlags{}, "init", []string{"--claude"}); code != 0 {
+		t.Errorf("init --claude: exit %d", code)
+	}
+	if _, err := os.Stat(settings); err != nil {
+		t.Errorf("init --claude wrote no settings: %v", err)
 	}
 }
 
