@@ -11,6 +11,19 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
+// Some tests read files that are broken on purpose. That must not show up in the error log of
+// whoever runs them.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "tok-store")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("TOK_HOME", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func TestCommandsRoundTrip(t *testing.T) {
 	s := newStore(t.TempDir())
 	s.AppendCommand(CommandRow{Timestamp: "2026-01-01T00:00:00.000Z", CmdType: "git status", InputBytes: 100, OutBytes: 10, SavedBytes: 90, SavingsPct: 90})
