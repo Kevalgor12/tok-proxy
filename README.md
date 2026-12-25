@@ -1,8 +1,8 @@
 <h1 align="center"><img src="assets/banner.svg" alt="tok: trim output, keep what matters. Long output in, short version out." width="100%"></h1>
 
 <p align="center">
-<b>Your AI coding assistant reads every line a command prints, and you pay for each one.</b><br>
-tok runs the real command, cuts the noise, and hands back the part that matters.
+<b>AI coding assistants read what their commands print, and long output uses up input tokens.</b><br>
+<b>tok-proxy</b> runs the command for them, trims the noise, and passes on the part that matters.
 </p>
 
 <p align="center">
@@ -17,11 +17,14 @@ tok runs the real command, cuts the noise, and hands back the part that matters.
 <a href="#supported-ai-tools">AI tools</a> ·
 <a href="#permissions">Permissions</a> ·
 <a href="#commands">Commands</a> ·
+<a href="#good-to-know">Good to know</a> ·
 <a href="#privacy">Privacy</a> ·
 <a href="#license">License</a>
 </p>
 
-**tok** stands for **T**rim **O**utput, **K**eep what matters. What a command prints becomes input for the model, so long output costs you input tokens and fills the context window, and most of it is noise. tok is one small program that keeps it out. It doesn't touch what the model writes back. No account, no server, no telemetry: tok never sends your commands or their output anywhere. Your own terminal works as before, because tok only touches the commands the assistant runs.
+The project is called tok-proxy, and the command is `tok`: **T**rim **O**utput, **K**eep what matters. What a command prints becomes input for the model, and a good part of it is often progress bars, passing tests, and hints. tok leaves those out. How much that saves depends on your commands: a lot for long test runs and diffs, little or nothing for short output. It doesn't shorten what the model writes back.
+
+tok runs on your computer, without an account or telemetry. It works on the commands the assistant runs, and your own terminal stays as it is.
 
 ## Install
 
@@ -37,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/Kevalgor12/tok-proxy/main/scripts/i
 iwr -useb https://raw.githubusercontent.com/Kevalgor12/tok-proxy/main/scripts/install.ps1 | iex
 ```
 
-Restart your AI tool, and that's it. To check that everything is in place, and later to see what tok saved you:
+Then restart your AI tool. To check the setup, and later to see an estimate of what tok saved:
 
 ```bash
 tok doctor
@@ -48,7 +51,7 @@ tok gain
 
 ## See the difference
 
-A small shop project has 48 tests, and one of them fails. The assistant runs `go test -v ./...` to find out which.
+A small shop project has 48 tests, and one of them fails. The assistant runs `go test -v ./...` to find out which. This is the output of one real run; yours will look different.
 
 **Without tok, it reads 104 lines:**
 
@@ -72,17 +75,17 @@ FAIL
 [Full output: /home/you/.tok/tee/1798171413444575200_go-test.log]
 ```
 
-The failure, the file, the line. Nothing is lost either: the last line says where the full output is, and `tok show` prints it.
+If the assistant needs more, the last line says where the full output is, and `tok show` prints it.
 
 ## How it works
 
 <p align="center"><img src="assets/how-it-works.svg" alt="The assistant wants to run git status. The hook puts tok in front. Your machine runs the real command. tok drops the noise. The assistant reads the short version." width="100%"></p>
 
-tok always runs the real command and keeps its exit code. It only changes what the model sees:
+tok runs the real command and returns its exit code. What changes is the text the model reads:
 
 - **Noise goes.** Progress bars, passing tests, hints, and the like.
-- **The rest stays in order.** A failing command always keeps its error lines and the end of its output.
-- **Every cut is marked.** When tok has to cut a long result, a line marks the place. It then saves the full output, as it also does when it shortens the output of a failing command, and says where.
+- **The rest stays in order.** When a command fails, tok keeps the error lines and the end of the output.
+- **Cuts are marked.** When tok cuts a long result, a line marks the place. It then saves the full output, as it also does when it shortens the output of a failing command, and says where.
 
 | Command | What tok returns |
 |---|---|
@@ -98,31 +101,31 @@ tok always runs the real command and keeps its exit code. It only changes what t
 
 The hook rewrites the commands listed under [Proxy commands](#proxy-commands), also behind launchers such as `npx`, `python -m`, or `uv run`. In a line with several commands joined by `&&`, `||`, or `;`, it rewrites each one it knows. A few commands work only when someone types the `tok` form, and the list marks them.
 
-The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command, but not a head or tail that counts bytes or starts at a line, such as `tail -n +5`. After git or `diff` it keeps a head of up to 100 lines, and a tail of up to 50 lines only for commands such as `git status` and `git push`, because tok moves or shortens the lines a longer one would show. It leaves lines that define a shell function, other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, and commands that run another program, such as `docker run` or `go run`, alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`, `docker`, `kubectl`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
+The hook rewrites a command only when it can tell that the command does the same with tok in front. When in doubt, it leaves the command alone. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command, but not a head or tail that counts bytes or starts at a line, such as `tail -n +5`. After git or `diff` it keeps a head of up to 100 lines, and a tail of up to 50 lines only for commands such as `git status` and `git push`, because tok moves or shortens the lines a longer one would show. It leaves lines that define a shell function, other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, and commands that run another program, such as `docker run` or `go run`, alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`, `docker`, `kubectl`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
 
 </details>
 
 ## What you save
 
-<p align="center"><img src="assets/savings.svg" alt="How much shorter the output of eight commands gets, from 98 percent for a large git diff to 0 percent for git log --oneline. The table below has the numbers." width="100%"></p>
+<p align="center"><img src="assets/savings.svg" alt="Roughly how much shorter the output of eight commands gets, from over 95 percent for a large git diff to nothing for git log --oneline. The table below has the numbers." width="100%"></p>
 
-Long, repetitive output shrinks the most. Short output passes through almost unchanged, because there is nothing to cut. `tok gain` shows the numbers for your own work.
+These are rough numbers from one repository, not a promise. Long, repetitive output shrinks the most, and short output stays about the same. `tok gain` shows an estimate for your own work. It counts 4 bytes as one token, so the real number of tokens will differ a little.
 
 <details>
 <summary><b>The numbers behind the chart</b></summary>
 
-Measured on tok's own repository:
+Measured on tok's own repository and rounded:
 
-| Command | Before | After | Reduction |
+| Command | Before, about | After, about | Shorter by |
 |---|---|---|---|
-| `git diff v0.4.5 v0.4.8` | 411 KB | 7.1 KB | 98% |
-| `grep -rn func internal` | 85 KB | 7.0 KB | 92% |
-| `git log -20` | 6.6 KB | 1.4 KB | 79% |
-| `ls -la internal/handlers` | 1.4 KB | 0.4 KB | 73% |
-| `git show a511c20` | 13.6 KB | 5.2 KB | 62% |
-| `cat internal/handlers/git.go` | 16.2 KB | 6.5 KB | 60% |
-| `find . -name '*.go'` | 2.7 KB | 1.7 KB | 38% |
-| `git log --oneline -20` | 1 KB | 1 KB | 0% |
+| `git diff v0.4.5 v0.4.8` | 410 KB | 7 KB | over 95% |
+| `grep -rn func internal` | 85 KB | 7 KB | about 90% |
+| `git log -20` | 6.5 KB | 1.5 KB | about 80% |
+| `ls -la internal/handlers` | 1.5 KB | 0.5 KB | about 75% |
+| `git show a511c20` | 13.5 KB | 5 KB | about 60% |
+| `cat internal/handlers/git.go` | 16 KB | 6.5 KB | about 60% |
+| `find . -name '*.go'` | 2.5 KB | 1.5 KB | about 40% |
+| `git log --oneline -20` | 1 KB | 1 KB | nothing |
 
 </details>
 
@@ -133,7 +136,7 @@ tok also caches read-only commands. If the assistant runs the same `git status` 
 <details>
 <summary><b>When the marker appears</b></summary>
 
-This works in Claude Code only, where tok can tell sessions apart, and only when the output goes straight to it and not through a pipe or into a file. The marker never points at another session, at output from before the conversation was compacted or cleared, at output older than 30 minutes, or at output too long for Claude Code to have shown it in full. Claude Code's subagents start with a fresh context, so they always get the full output.
+This works in Claude Code only, where tok can tell sessions apart, and only when the output goes straight to it and not through a pipe or into a file. tok doesn't use the marker for output from another session, from before the conversation was compacted or cleared, older than 30 minutes, or too long for Claude Code to have shown it in full. Claude Code's subagents start with a fresh context, so they always get the full output.
 
 </details>
 
@@ -169,12 +172,12 @@ The enforced mode for Cursor and Windsurf is experimental. Its hook blocks a com
 ## Permissions
 
 > [!IMPORTANT]
-> tok does not approve a command that Claude Code would have asked you about.
+> tok is built to stay out of approvals: a command that Claude Code would ask you about should still ask you.
 
 - Commands that only read files in your project, such as `git status`, `ls`, or `grep`, run without a prompt, as they do without tok.
 - If an allow rule in your settings covers a command, such as `Bash(npm test:*)`, it runs without a prompt too. In plan and auto mode, Claude Code decides.
 - If a deny or ask rule may cover a command, tok leaves that command alone, so your rule works as you wrote it. The same goes for rules about files, such as `Read(./.env)`, and for commands you excluded from the sandbox.
-- For anything else, Claude Code decides as usual. The prompt then shows the command as tok runs it, such as `tok npm install`, and "don't ask again" saves a rule for that form.
+- For anything else, Claude Code decides as usual. The prompt then shows the command as tok runs it, such as `tok npm install` (with the full path to tok if its folder isn't on your PATH), and "don't ask again" saves a rule for that form.
 
 <details>
 <summary><b>Where tok reads your rules, and what it can't see</b></summary>
@@ -187,7 +190,7 @@ In Cursor and Antigravity, tok approves only plain commands that just read files
 
 ## More ways to install
 
-The installer downloads the right binary for your system, checks that it runs, puts it in `~/.local/bin`, and sets up your AI tools. On Windows it also adds that folder to your PATH, so open a new terminal afterward. On Linux and macOS it prints the line to add if the folder is not on your PATH yet.
+The installer downloads the right binary for your system, checks that it runs, puts it in `~/.local/bin`, and sets up your AI tools. On Windows it also adds that folder to your PATH, so open a new terminal afterward. On Linux and macOS it prints the line to add if the folder is not on your PATH yet. The hooks work without it, but you need it to type `tok` yourself, and so do the tools that follow a rule (see [Supported AI tools](#supported-ai-tools)).
 
 ### Direct download
 
@@ -247,7 +250,7 @@ go build -o tok ./cmd/tok
 
 On Windows, name it `tok.exe`: `go build -o tok.exe ./cmd/tok`, then `.\tok.exe init`.
 
-The hooks call tok by its full path. If you move the binary, run `tok init` again.
+The hooks are set up with the full path to tok. If you move the binary, run `tok init` again.
 
 ### Update
 
@@ -259,7 +262,7 @@ You don't have to type any of these for everyday use. Three are worth knowing.
 
 | Command | What it shows |
 |---|---|
-| `tok gain` | How many tokens tok saved, and what they are worth |
+| `tok gain` | An estimate of the tokens tok saved, and what they are worth |
 | `tok show` | The last full output that tok shortened |
 | `tok doctor` | Whether everything is set up right, and what to fix if not |
 
@@ -336,7 +339,7 @@ Put flags before the command. Flags after the command name go to the command its
 
 | Command | What it shows |
 |---|---|
-| `tok gain` | How many tokens tok saved, and what they are worth |
+| `tok gain` | An estimate of the tokens tok saved, and what they are worth |
 | `tok gain --graph / --history / --daily` | Chart, last 20 commands, and per-day views |
 | `tok gain --format json` | Export as JSON |
 | `tok stats` | Tokens your AI tools used, by model, with the cost where it is known |
@@ -409,9 +412,15 @@ tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). 
 
 </details>
 
+## Good to know
+
+- **tok can get something wrong.** It knows the output of many tools, but a new version of one may print something it doesn't expect. If a result looks odd, run the command with `tok proxy` in front to see it untouched, or add the tool to `excludeCommands`. A [short report](https://github.com/Kevalgor12/tok-proxy/issues) helps to fix it.
+- **Claude Code on Windows gets the most real use.** Automated tests run on Windows, Linux, and macOS for every change. The hooks of the other AI tools follow their documentation, which can change, so run `tok verify` after you update one of them.
+- **tok is young.** Versions still start with 0, and details may change between them.
+
 ## Privacy
 
-tok runs entirely on your machine, with no account, server, or telemetry. It makes no network calls of its own. Commands you run through it, such as `curl` or `npm install`, use the network as usual, and so does `tok usage ingest --ccusage` when `npx` has to fetch ccusage. All data stays in plain files under `~/.tok`.
+tok runs on your machine, with no account, server, or telemetry. It makes no network calls of its own. The code is open, so you can check. Commands you run through it, such as `curl` or `npm install`, use the network as usual, and so does `tok usage ingest --ccusage` when `npx` has to fetch ccusage. All data stays in plain files under `~/.tok`.
 
 tok records only:
 
@@ -426,11 +435,11 @@ When tok cuts a long result or shortens the output of a failing command, it keep
 
 If something fails inside tok, it writes the error to `~/.tok/errors.log`, and that message can contain a file path. To check whether a hook fires, you can create an empty file `~/.tok/hook-debug`. While it exists, tok also logs the name of the first program in each command to `~/.tok/hook.log`.
 
-Apart from that, tok never records command text or arguments, command output, file or folder names, usernames, or anything from your source code.
+Apart from that, tok doesn't record command text or arguments, command output, file or folder names, usernames, or anything from your source code.
 
 ## Uninstall
 
-You can remove tok completely from any OS. If you set `TOK_HOME`, delete that folder instead of `~/.tok`. Take tok out of your AI tools first, then delete the data and the binary.
+You can remove tok at any time. If you set `TOK_HOME`, delete that folder instead of `~/.tok`. Take tok out of your AI tools first, then delete the data and the binary.
 
 **1. Remove tok from your AI tools:**
 

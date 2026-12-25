@@ -717,7 +717,7 @@ func printLine(s string) {
 }
 
 func helpText() string {
-	return "tok " + constants.Version + ` - CLI proxy that reduces LLM token consumption
+	return "tok " + constants.Version + ` - runs commands for AI coding tools and trims what they print
 
 USAGE
   tok <command> [args...]

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 468" role="img" aria-labelledby="t d">
 <title id="t">What the model still has to read</title>
-<desc id="d">git diff v0.4.5 v0.4.8: 98% less. grep -rn func internal: 92% less. git log -20: 79% less. ls -la internal/handlers: 73% less. git show a511c20: 62% less. cat internal/handlers/git.go: 60% less. find . -name '*.go': 38% less. git log --oneline -20: 0% less.</desc>
+<desc id="d">git diff v0.4.5 v0.4.8: over 95% less. grep -rn func internal: about 90% less. git log -20: about 80% less. ls -la internal/handlers: about 75% less. git show a511c20: about 60% less. cat internal/handlers/git.go: about 60% less. find . -name '*.go': about 40% less. git log --oneline -20: about the same.</desc>
 <style>
 text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Arial,sans-serif;fill:#fff}
 .cmd{font:16px ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;text-anchor:end;fill:#e6e9ff}
@@ -10,13 +10,13 @@ text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Aria
 </style>
 <rect width="1000" height="468" rx="22" fill="#0c1238"/>
 <text x="40" y="52" style="font-size:26px;font-weight:800">What the model still has to read</text>
-<text class="sub" x="40" y="80">Yellow is what is left of the full output. Measured on tok's own repository.</text>
-<text class="cmd" x="312" y="132">git diff v0.4.5 v0.4.8</text><rect x="330" y="118" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 118h5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-5z"/><text class="pct" x="868" y="133">98% less</text>
-<text class="cmd" x="312" y="174">grep -rn func internal</text><rect x="330" y="160" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 160h38.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-38.8z"/><text class="pct" x="868" y="175">92% less</text>
-<text class="cmd" x="312" y="216">git log -20</text><rect x="330" y="202" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 202h104.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-104.3z"/><text class="pct" x="868" y="217">79% less</text>
-<text class="cmd" x="312" y="258">ls -la internal/handlers</text><rect x="330" y="244" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 244h137.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-137.1z"/><text class="pct" x="868" y="259">73% less</text>
-<text class="cmd" x="312" y="300">git show a511c20</text><rect x="330" y="286" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 286h196.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-196.1z"/><text class="pct" x="868" y="301">62% less</text>
-<text class="cmd" x="312" y="342">cat internal/handlers/git.go</text><rect x="330" y="328" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 328h204.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-204.3z"/><text class="pct" x="868" y="343">60% less</text>
-<text class="cmd" x="312" y="384">find . -name '*.go'</text><rect x="330" y="370" width="520" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 370h319.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-319.2z"/><text class="pct" x="868" y="385">38% less</text>
-<text class="cmd" x="312" y="426">git log --oneline -20</text><rect x="330" y="412" width="520" height="18" rx="4" fill="#26307a"/><rect class="left" x="330" y="412" width="520" height="18" rx="4"/><text class="pct" x="868" y="427">0% less</text>
+<text class="sub" x="40" y="80">Yellow is what is left of the full output. Rough numbers from tok's own repository.</text>
+<text class="cmd" x="312" y="132">git diff v0.4.5 v0.4.8</text><rect x="330" y="118" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 118h4.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-4.5z"/><text class="pct" x="838" y="133">over 95% less</text>
+<text class="cmd" x="312" y="174">grep -rn func internal</text><rect x="330" y="160" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 160h36.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-36.3z"/><text class="pct" x="838" y="175">about 90% less</text>
+<text class="cmd" x="312" y="216">git log -20</text><rect x="330" y="202" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 202h98a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-98z"/><text class="pct" x="838" y="217">about 80% less</text>
+<text class="cmd" x="312" y="258">ls -la internal/handlers</text><rect x="330" y="244" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 244h129a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-129z"/><text class="pct" x="838" y="259">about 75% less</text>
+<text class="cmd" x="312" y="300">git show a511c20</text><rect x="330" y="286" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 286h184.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-184.5z"/><text class="pct" x="838" y="301">about 60% less</text>
+<text class="cmd" x="312" y="342">cat internal/handlers/git.go</text><rect x="330" y="328" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 328h192.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-192.3z"/><text class="pct" x="838" y="343">about 60% less</text>
+<text class="cmd" x="312" y="384">find . -name '*.go'</text><rect x="330" y="370" width="490" height="18" rx="4" fill="#26307a"/><path class="left" d="M330 370h300.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-300.6z"/><text class="pct" x="838" y="385">about 40% less</text>
+<text class="cmd" x="312" y="426">git log --oneline -20</text><rect x="330" y="412" width="490" height="18" rx="4" fill="#26307a"/><rect class="left" x="330" y="412" width="490" height="18" rx="4"/><text class="pct" x="838" y="427">about the same</text>
 </svg>

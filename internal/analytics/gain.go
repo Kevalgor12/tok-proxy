@@ -106,7 +106,7 @@ func gainSummaryView(s *store.Store, cfg config.Config) string {
 		lines = append(lines, "", "Little or no savings (last 7 days):", "  "+strings.Join(head(little, 5), "  "),
 			"  → tok discover shows what else puts out a lot")
 	}
-	return strings.Join(append(lines, "", "Money is worked out at "+price{perToken: cfg.TokenPricePer1k / 1000}.String()+"."), "\n")
+	return strings.Join(append(lines, "", "Estimates: 4 bytes count as one token, "+price{perToken: cfg.TokenPricePer1k / 1000}.String()+"."), "\n")
 }
 
 func gainGraphView(s *store.Store) string {

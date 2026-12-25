@@ -26,10 +26,10 @@ internal/
   store/                 local NDJSON/JSON store (savings, AI usage, cache, sessions, meta)
   cache/                 output cache: the "unchanged" marker for repeated reads
   run/                   execute real commands, capture output, save full output that tok cut
-  filter/                compression primitives (dedup, strip-ansi, truncate, code)
+  filter/                shared ways to shorten text (dedup, strip-ansi, truncate, code)
   registry/              command-rewrite rules + the exit-code protocol
   hook/                  the hooks each AI tool runs, and the permission rules they respect
-  handlers/              per-command output compressors (git, docker, gh, files, ...)
+  handlers/              what to shorten for each command (git, docker, gh, files, ...)
   analytics/             gain, stats, econ, session, discover
   usage/                 AI-usage ingestion (Claude Code logs, ccusage)
   transcript/            finds and reads Claude Code's session logs
