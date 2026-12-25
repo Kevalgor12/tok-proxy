@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/banner.svg" alt="tok, the Terminal Output Kompressor. Long output in, short answer out." width="100%"></h1>
+<h1 align="center"><img src="assets/banner.svg" alt="tok: trim output, keep what matters. Long output in, short version out." width="100%"></h1>
 
 <p align="center">
 <b>Your AI coding assistant reads every line a command prints, and you pay for each one.</b><br>
@@ -21,7 +21,7 @@ tok runs the real command, cuts the noise, and hands back the part that matters.
 <a href="#license">License</a>
 </p>
 
-**tok** is short for **T**erminal **O**utput **K**ompressor. What a command prints becomes input for the model, so long output costs you input tokens and fills the context window, and most of it is noise. tok is one small program that keeps it out. It doesn't touch what the model writes back. No account, no server, no telemetry: tok never sends your commands or their output anywhere. Your own terminal works as before, because tok only touches the commands the assistant runs.
+**tok** stands for **T**rim **O**utput, **K**eep what matters. What a command prints becomes input for the model, so long output costs you input tokens and fills the context window, and most of it is noise. tok is one small program that keeps it out. It doesn't touch what the model writes back. No account, no server, no telemetry: tok never sends your commands or their output anywhere. Your own terminal works as before, because tok only touches the commands the assistant runs.
 
 ## Install
 
@@ -150,7 +150,7 @@ This works in Claude Code only, where tok can tell sessions apart, and only when
 | Gemini CLI | Guided |
 | Cline / Roo Code | Guided |
 
-- **Automatic**: tok intercepts the command and compresses the output on its own.
+- **Automatic**: tok intercepts the command and trims the output on its own.
 - **Guided**: tok adds a rule to the file where the tool keeps your global rules. The rule asks the assistant to run commands through tok, so the savings depend on the assistant following it.
 
 `tok init` detects the tools you have installed and sets up each one for you. It keeps everything else in their settings as it is. When it can't read a settings file, for example because of a comment or a missing comma, it leaves that file alone and names the line.
@@ -270,7 +270,7 @@ The complete lists are below, and in `tok --help`.
 <details>
 <summary><b>Everything tok can shorten</b></summary>
 
-tok reads the first word of the command and applies the matching compression.
+tok reads the first word of the command and trims the output to match.
 
 | Command | What it does |
 |---|---|
@@ -394,7 +394,7 @@ These feed `tok stats` and `tok econ`. You can run them again at any time: tok c
 
 ## Configuration
 
-tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust compression limits, which read-only commands to cache and for how long (`cache.ttlMinutes`, 30 by default), which commands to run untouched (`excludeCommands`, by the name of the tool, also behind `npx` and the like), and which folders to treat as noise. Add `tokenPricePer1k` to set what 1,000 saved tokens are worth in the reports. The default is 0.002 dollars, which is $2 per million tokens. A setting tok can't read keeps its default, and `tok doctor` names it.
+tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust how much output tok keeps, which read-only commands to cache and for how long (`cache.ttlMinutes`, 30 by default), which commands to run untouched (`excludeCommands`, by the name of the tool, also behind `npx` and the like), and which folders to treat as noise. Add `tokenPricePer1k` to set what 1,000 saved tokens are worth in the reports. The default is 0.002 dollars, which is $2 per million tokens. A setting tok can't read keeps its default, and `tok doctor` names it.
 
 <details>
 <summary><b>Environment variables</b></summary>
