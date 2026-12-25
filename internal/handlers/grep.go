@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
+	"github.com/Kevalgor12/tok-proxy/internal/registry"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
@@ -47,16 +48,16 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 			filtered = "0"
 		}
 	case passthrough && window:
-		filtered = strings.TrimRight(util.StripAnsi(out), "\n")
+		filtered = strings.TrimRight(util.StripColors(out), "\n")
 	case passthrough:
-		filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(out), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
+		filtered = util.HeadTail(strings.TrimRight(util.StripColors(out), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
 	case window && !ultra:
 		filtered = grepLines(out, grepPattern(tool, args))
 	default:
 		filtered = groupGrepMatches(out, ultra, cfg.Filters.Grep.MaxMatches, grepPattern(tool, args))
 		if filtered == "" {
 			// Nothing parsed as a match, so it is a format tok doesn't know. Show it.
-			filtered = util.FocusLines(strings.TrimRight(util.StripAnsi(out), "\n"), cfg.Filters.MaxOutputLines)
+			filtered = util.FocusLines(strings.TrimRight(util.StripColors(out), "\n"), cfg.Filters.MaxOutputLines)
 		}
 	}
 	if notes := tidy(r.Stderr); notes != "" && !window {
@@ -72,7 +73,7 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 func grepLines(raw string, pattern *regexp.Regexp) string {
 	var out []string
 	current := ""
-	for _, line := range strings.Split(strings.TrimRight(util.StripAnsi(raw), "\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(util.StripColors(raw), "\n"), "\n") {
 		line = strings.TrimRight(line, "\r")
 		m := grepLineRe.FindStringSubmatch(line)
 		if m == nil {
@@ -108,18 +109,32 @@ func grepPattern(tool string, args []string) *regexp.Regexp {
 	valueFlags := grepValueFlags(tool) + "ABC"
 	pattern, given, flags := "", false, ""
 	extended, fixed := tool == "rg", false
-	for i := 0; i < len(args) && !given; i++ {
+	is := func(text string) { // the first one counts
+		if !given {
+			pattern, given = text, true
+		}
+	}
+	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "--" && i+1 < len(args):
-			pattern, given = args[i+1], true
+		case a == "--":
+			if i+1 < len(args) {
+				is(args[i+1])
+			}
+			i = len(args)
 		case strings.HasPrefix(a, "--regexp="):
-			pattern, given = a[len("--regexp="):], true
+			is(a[len("--regexp="):])
 		case strings.HasPrefix(a, "--"):
 			extended = extended || a == "--extended-regexp" || a == "--perl-regexp"
 			fixed = fixed || a == "--fixed-strings"
 			if a == "--ignore-case" {
 				flags = "(?i)"
+			}
+			if registry.TakesValue(tool, a) && i+1 < len(args) {
+				i++
+				if a == "--regexp" {
+					is(args[i])
+				}
 			}
 		case len(a) > 1 && a[0] == '-':
 			for j, ch := range a[1:] {
@@ -137,12 +152,12 @@ func grepPattern(tool string, args []string) *regexp.Regexp {
 					value = args[i]
 				}
 				if ch == 'e' {
-					pattern, given = value, true
+					is(value)
 				}
 				break
 			}
 		default:
-			pattern, given = a, true
+			is(a)
 		}
 	}
 	if fixed {
@@ -261,7 +276,7 @@ func groupGrepMatches(raw string, ultra bool, maxMatches int, pattern *regexp.Re
 	byFile := map[string][]match{}
 	var other []string
 	total := 0
-	for _, line := range strings.Split(util.StripAnsi(raw), "\n") {
+	for _, line := range strings.Split(util.StripColors(raw), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue

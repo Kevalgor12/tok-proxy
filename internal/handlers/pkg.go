@@ -13,9 +13,9 @@ import (
 var (
 	pipSatisfied = regexp.MustCompile(`^Requirement already satisfied: `)
 	pipNoise     = regexp.MustCompile(`^(?:Requirement already satisfied: .*|Collecting .*|Looking in (?:indexes|links): .*|Obtaining .*|Installing collected packages: .*` +
-		`|Building wheels? for .*|Successfully built .*|\s+(?:Downloading|Using cached|Preparing metadata|Installing build dependencies|Getting requirements to build|` +
+		`|Building wheels? for .*|Successfully built .*|\s*(?:Downloading|Using cached|Preparing metadata|Installing build dependencies|Getting requirements to build|` +
 		`Building wheel|Building editable|Checking if build backend|Created wheel|Stored in directory|Attempting uninstall|Found existing installation|` +
-		`Uninstalling|Successfully uninstalled|Running command) ?.*|\s*[━╸╺]+ .*|\s*\|?[█▉▊▋▌▍▎▏ ]+\| .*|\[notice\] .*)$`)
+		`Uninstalling|Successfully uninstalled|Running command) ?.*|\s*[━╸╺]+ .*|\s*\|?[█▉▊▋▌▍▎▏][█▉▊▋▌▍▎▏ ]*\| .*|\[notice\] .*)$`)
 	pipNotice   = regexp.MustCompile(`^\[notice\] `)
 	uvNoise     = regexp.MustCompile(`^\s*(?:(?:Downloading|Downloaded|Building|Built|Preparing|Prepared|Resolving) .*|(?:Updating|Updated) \S+://.*)$`)
 	bundleNoise = regexp.MustCompile(`^(?:Using \S+ [^(]*(?:\(at .*)?|Fetching .*|Resolving dependencies\.*|Use .bundle info .*|Bundled gems are installed into .*|\d+ installed gems? you directly depend on .*|\s+Run .bundle fund. for details)$`)

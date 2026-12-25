@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/util"
@@ -35,11 +36,11 @@ func HandleGh(args []string, ultra bool) Result {
 		// comments are the content itself: keep them as they are.
 		return finalize(strings.TrimSpace(util.StripAnsi(raw)), r, raw, cmdType)
 	case cmdType == "gh pr list":
-		shown = ghList(r.Stdout, "PR", "PRs", ultra, prRow)
+		shown = ghList(r.Stdout, "PR", "PRs", ghLimit(args, 30), ultra, prRow)
 	case cmdType == "gh issue list":
-		shown = ghList(r.Stdout, "issue", "issues", ultra, issueRow)
+		shown = ghList(r.Stdout, "issue", "issues", ghLimit(args, 30), ultra, issueRow)
 	case cmdType == "gh run list":
-		shown = ghList(r.Stdout, "run", "runs", ultra, runRow)
+		shown = ghList(r.Stdout, "run", "runs", ghLimit(args, 20), ultra, runRow)
 	case cmdType == "gh pr checks":
 		shown = formatChecks(r.Stdout, ultra)
 	case cmdType == "gh pr view", cmdType == "gh issue view":
@@ -83,9 +84,25 @@ func tableRows(raw string) (rows [][]string) {
 	return rows
 }
 
-// ghList shows each row of a list the way format says. It returns "" when one has a layout that
-// format doesn't know.
-func ghList(raw, one, many string, ultra bool, format func(cols []string) (line, state string)) string {
+// ghLimit returns how many rows of a list the arguments ask for.
+func ghLimit(args []string, def int) int {
+	for i, a := range args {
+		value, ok := strings.CutPrefix(a, "--limit=")
+		if (a == "--limit" || a == "-L") && i+1 < len(args) {
+			value, ok = args[i+1], true
+		} else if !ok {
+			value, ok = strings.CutPrefix(a, "-L")
+		}
+		if n, err := strconv.Atoi(value); ok && err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// ghList shows each row of a list the way format says. There may be more than most rows, which is
+// where gh stops. It returns "" when a row has a layout that format doesn't know.
+func ghList(raw, one, many string, most int, ultra bool, format func(cols []string) (line, state string)) string {
 	rows := tableRows(raw)
 	var out, states []string
 	count := map[string]int{}
@@ -103,6 +120,9 @@ func ghList(raw, one, many string, ultra bool, format func(cols []string) (line,
 		}
 	}
 	head := fmt.Sprintf("%d %s", len(rows), plural(len(rows), one, many))
+	if len(rows) == most {
+		head = "first " + head
+	}
 	for i, state := range states {
 		states[i] = fmt.Sprintf("%d %s", count[state], state)
 	}

@@ -398,6 +398,7 @@ type treeNode struct {
 	fileCount int
 	children  []*treeNode
 	closed    bool // too deep to look into
+	locked    bool // it can't be read
 }
 
 func formatTree(dirPath string, ultra bool, cfg config.Config, hidden []string) string {
@@ -424,6 +425,7 @@ func formatTree(dirPath string, ultra bool, cfg config.Config, hidden []string) 
 		}
 		entries, err := os.ReadDir(p)
 		if err != nil {
+			node.locked = true
 			return node
 		}
 		var files, dirs []os.DirEntry
@@ -505,6 +507,8 @@ func treeFolder(node *treeNode) string {
 	switch {
 	case node.closed:
 		return node.name + "/ ..."
+	case node.locked:
+		return node.name + "/ (can't be read)"
 	case node.fileCount > maxTreeFiles:
 		return fmt.Sprintf("%s/ (%d files)", node.name, node.fileCount)
 	}

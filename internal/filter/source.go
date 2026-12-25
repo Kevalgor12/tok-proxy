@@ -18,9 +18,7 @@ var (
 		"go":  regexp.MustCompile(`(?m)^import "C"`), // the comment above it is C code
 		"cpp": cppRaw,
 		"c":   cppRaw, // a header may be C++
-		// Quotes inside the braces of a string.
-		"cs": regexp.MustCompile(`"""|@\$?"|\$@"|\$"(?:[^"\\\n]|\\.)*\{[^}"\n]*"`),
-		"py": regexp.MustCompile(`(?i)(?:^|\W)(?:f|fr|rf)(?:"(?:[^"\\\n]|\\.)*\{[^}"\n]*"|'(?:[^'\\\n]|\\.)*\{[^}'\n]*')`),
+		"cs":  regexp.MustCompile(`"""|@\$?"|\$@"`),
 	}
 )
 
@@ -33,6 +31,9 @@ func FilterCode(source, lang string, level config.FilterLevel) string {
 	}
 	if re := notPlain[lang]; re != nil && re.MatchString(source) {
 		return source
+	}
+	if lang != "tsx" && lang != "jsx" && strings.HasPrefix(strings.TrimLeft(source, "\ufeff \t\r\n"), "<") {
+		return source // XML, such as the translations that Qt keeps in .ts files
 	}
 	plain := strings.ReplaceAll(source, "\r\n", "\n")
 	if strings.Contains(plain, "\r") {
@@ -77,6 +78,13 @@ func scan(source, lang string) (kinds []kind, ok bool) {
 	// for the content of an element, which is text.
 	var open []byte
 	inside := func(c byte) bool { return len(open) > 0 && open[len(open)-1] == c }
+	// ending returns the index after the string that the quote at i opens.
+	ending := func(i int, quote string, long bool) int {
+		if (lang == "py" && formatPrefix.MatchString(source[max(0, i-3):i])) || (lang == "cs" && before(source, i) == '$') {
+			return formatted(source, i+len(quote), quote, long)
+		}
+		return closing(source, i+len(quote), quote, long)
+	}
 	last := byte('\n') // the last character of the code before i, apart from spaces
 	word := ""         // the word that ends with it
 	for i := 0; i < len(source); {
@@ -104,8 +112,9 @@ func scan(source, lang string) (kinds []kind, ok bool) {
 			open = open[:len(open)-1]
 		case jsx && c == '<' && startsRegexp(last, word) && jsxTag.MatchString(rest) && !typeParameter.MatchString(rest):
 			open = append(open, '<')
-		case hash && c == '#' && (i == 0 || strings.IndexByte(" \t\n", source[i-1]) >= 0),
-			!hash && strings.HasPrefix(rest, "//"):
+		case lang == "rb" && c == '#' && !isSpace(before(source, i)):
+			return nil, false // most likely a comment, but Ruby has other uses for the sign
+		case hash && c == '#', !hash && strings.HasPrefix(rest, "//"):
 			if end = strings.IndexByte(rest, '\n'); end < 0 {
 				end = len(rest)
 			}
@@ -128,7 +137,7 @@ func scan(source, lang string) (kinds []kind, ok bool) {
 			continue
 		case lang == "py" && (strings.HasPrefix(rest, `"""`) || strings.HasPrefix(rest, "'''")),
 			lang == "java" && strings.HasPrefix(rest, `"""`):
-			end = closing(source, i+3, rest[:3], true)
+			end = ending(i, rest[:3], true)
 		case lang == "rs" && c == 'r' && rustRaw.MatchString(rest) && (!isWord(before(source, i)) || rustPrefix.MatchString(source[max(0, i-2):i])):
 			open := rustRaw.FindString(rest)
 			if stop := strings.Index(rest[len(open):], `"`+strings.Repeat("#", strings.Count(open, "#"))); stop >= 0 {
@@ -142,7 +151,7 @@ func scan(source, lang string) (kinds []kind, ok bool) {
 				end = i + len(m)
 			}
 		case c == '"' || c == '\'':
-			end = closing(source, i+1, string(c), lang == "rs" || lang == "rb")
+			end = ending(i, string(c), lang == "rs" || lang == "rb")
 		case c == '`' && (js || lang == "rb"):
 			if end = template(source, i+1); lang == "rb" {
 				end = closing(source, i+1, "`", true)
@@ -292,6 +301,43 @@ func closing(s string, i int, quote string, long bool) int {
 			return i + len(quote)
 		case s[i] == '\n' && !long:
 			return -1
+		}
+	}
+	return -1
+}
+
+// formatPrefix matches what stands in front of a Python string with code in braces.
+var formatPrefix = regexp.MustCompile(`(?i)(?:^|\W)(?:[ft]r?|r[ft])$`)
+
+// formatted is closing for a string with code in braces, such as f"{a}". That code may hold strings
+// with the same quotes. It is -1 when the end depends on how these are read.
+func formatted(s string, i int, quote string, long bool) int {
+	end := closing(s, i, quote, long)
+	for depth := 0; end > 0 && i < len(s); {
+		switch {
+		case depth == 0 && (s[i] == '\\' || strings.HasPrefix(s[i:], "{{") || strings.HasPrefix(s[i:], "}}")):
+			i += 2
+		case depth == 0 && strings.HasPrefix(s[i:], quote):
+			if i+len(quote) == end {
+				return end
+			}
+			return -1
+		case depth > 0 && (s[i] == '"' || s[i] == '\''):
+			inner := s[i : i+1]
+			if strings.HasPrefix(s[i:], strings.Repeat(inner, 3)) {
+				inner = strings.Repeat(inner, 3)
+			}
+			if i = closing(s, i+len(inner), inner, len(inner) == 3); i < 0 {
+				return -1
+			}
+		case s[i] == '{':
+			depth++
+			i++
+		case s[i] == '}':
+			depth--
+			i++
+		default:
+			i++
 		}
 	}
 	return -1

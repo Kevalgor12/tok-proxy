@@ -276,6 +276,11 @@ tests/test_a.py::test_one
 		{"pytest -v", "pytest -v", "tests/test_a.py::test_x[1 failed-2] PASSED [ 50%]\ntests/test_a.py::test_y FAILED [100%]\n" +
 			"=== FAILURES ===\n___ test_y ___\nE   assert 4 == 3\n=== short test summary info ===\nFAILED tests/test_a.py::test_y - assert 4 == 3\n=== 1 failed, 1 passed in 0.10s ===\n", "", 1,
 			"tests/test_a.py::test_y FAILED [100%]\n=== FAILURES ===\n___ test_y ___\nE   assert 4 == 3\n=== short test summary info ===\nFAILED tests/test_a.py::test_y - assert 4 == 3\n=== 1 failed, 1 passed in 0.10s ==="},
+		{"pytest -s", "pytest -s", "collected 2 items\n\ntests/test_a.py Connecting ...\nRetrying ...\n..\n\n=== 2 passed in 0.10s ===\n", "", 0, "tests/test_a.py Connecting ...\nRetrying ...\n=== 2 passed in 0.10s ==="},
+		{"pytest -sv", "pytest -sv", "collected 3 items\n\ntests/test_a.py::test_x PASSED\ntests/test_a.py::test_y hello\nPASSED\ntests/test_a.py::test_z FAILED\n\n=== FAILURES ===\nE   assert 4 == 3\n=== 1 failed, 2 passed in 0.10s ===\n", "", 1,
+			"tests/test_a.py::test_y hello\ntests/test_a.py::test_z FAILED\n=== FAILURES ===\nE   assert 4 == 3\n=== 1 failed, 2 passed in 0.10s ==="},
+		{"pytest -n 2 -v", "pytest -n 2 -v", "created: 2/2 workers\n2 workers [2 items]\n\nscheduling tests via LoadScheduling\n\ntests/test_a.py::test_x \ntests/test_a.py::test_y \n[gw0] [ 50%] PASSED tests/test_a.py::test_x \n[gw1] [100%] FAILED tests/test_a.py::test_y \n\n=== FAILURES ===\nE   assert 4 == 3\n=== 1 failed, 1 passed in 0.10s ===\n", "", 1,
+			"[gw1] [100%] FAILED tests/test_a.py::test_y \n=== FAILURES ===\nE   assert 4 == 3\n=== 1 failed, 1 passed in 0.10s ==="},
 		{"pytest without tests", "pytest", "collected 0 items\n\n=== no tests ran in 0.01s ===\n", "", 5, "collected 0 items\n\n=== no tests ran in 0.01s ==="},
 		{"rspec", "rspec", "..F*\n\nPending:\n  1) X waits\n\nFailures:\n\n  1) X works\n     Failure/Error: expect(1).to eq 2\n\nFinished in 0.01 seconds\n4 examples, 1 failure, 1 pending\n\nFailed examples:\n\nrspec ./a_spec.rb:5 # X works\n", "", 1,
 			"Pending:\n  1) X waits\nFailures:\n  1) X works\n     Failure/Error: expect(1).to eq 2\nFinished in 0.01 seconds\n4 examples, 1 failure, 1 pending\nFailed examples:\nrspec ./a_spec.rb:5 # X works"},
@@ -332,6 +337,7 @@ func TestCompilersAndLinters(t *testing.T) {
 			"error[E0308]: mismatched types\n --> src/main.rs:2:18\n  |\n2 |     let x: i32 = \"a\";\n  |                  ^^^ expected `i32`\nerror: could not compile `x`"},
 		{"ruff", "ruff check --exit-zero", "F401 [*] `os` imported but unused\n --> a.py:1:8\n  |\n1 | import os\n  |        ^^\n  |\nhelp: Remove unused import: `os`\n\nFound 1 error.\n", "", 0,
 			"F401 [*] `os` imported but unused\n --> a.py:1:8\nhelp: Remove unused import: `os`\nFound 1 error."},
+		{"ruff check --diff", "ruff check --diff", "--- a.py\n+++ a.py\n@@ -1,4 +1,3 @@\n-import os\n x = (a\n      | b\n      | c)\n\n", "Would fix 1 error.\n", 1, "--- a.py\n+++ a.py\n@@ -1,4 +1,3 @@\n-import os\n x = (a\n      | b\n      | c)\n\nWould fix 1 error."},
 		{"golangci-lint", "golangci-lint run", "a.go:10:5: Error return value is not checked (errcheck)\n\tfoo()\n\t   ^\n1 issues:\n* errcheck: 1\n", "", 1, "a.go:10:5: Error return value is not checked (errcheck)\n1 issues:\n* errcheck: 1"},
 		{"rubocop", "rubocop", "Inspecting 2 files\nC.\n\nOffenses:\n\na.rb:1:1: C: Style/X: Do it.\nfoo  bar\n^^^\n\n2 files inspected, 1 offense detected\n", "", 1, "a.rb:1:1: C: Style/X: Do it.\n2 files inspected, 1 offense detected"},
 		{"next build", "next build", "   ▲ Next.js 14.2.3\n\n   Creating an optimized production build ...\n ✓ Compiled with warnings\n\n./app/(auth)/page.tsx\n4:9  Warning: 'x' is assigned a value but never used.\n   Collecting page data ...\n", "", 0,
@@ -346,6 +352,14 @@ func TestCompilersAndLinters(t *testing.T) {
 	got := shown(t, "eslint .", "a.js\n"+b.String()+"✖ 400 problems\n", "", 1).Filtered
 	if !strings.HasPrefix(got, "a.js\n  1:1 error Do not  no-x\n") || !util.WasTruncated(got) || !strings.HasSuffix(got, "✖ 400 problems\nBy rule: no-x 400") {
 		t.Errorf("long eslint list:\n%s", got)
+	}
+}
+
+// Only a list with rules ends with them.
+func TestLongLintOutputWithoutRules(t *testing.T) {
+	got := shown(t, "eslint -f unix .", strings.Repeat("a.js:1:1: Bad thing.\n", 400), "", 1).Filtered
+	if strings.Contains(got, "By rule") || !strings.HasSuffix(got, "a.js:1:1: Bad thing.") {
+		t.Errorf("ends with\n%s", got[max(0, len(got)-120):])
 	}
 }
 
@@ -373,6 +387,8 @@ func TestContainers(t *testing.T) {
 		{"kubectl get nothing", "kubectl get pods", "", "No resources found in default namespace.\n", 0, "No resources found in default namespace."},
 		{"docker build", "docker build .", "", "#1 [internal] load build definition\n#1 transferring dockerfile: 32B done\n#1 DONE 0.0s\n#5 [2/3] RUN npm ci\n#5 1.2 npm error missing\n#5 ERROR: process did not complete: exit code: 1\n", 1,
 			"#1 [internal] load build definition\n#5 [2/3] RUN npm ci\n#5 1.2 npm error missing\n#5 ERROR: process did not complete: exit code: 1"},
+		{"compose up", "docker compose up -d", "", " Container app-db-1  Running\n Container app-web-1  Recreate\n Container app-web-1  Recreated\n Container app-web-1  Starting\n Container app-web-1  Started\n", 0,
+			" Container app-db-1  Running\n Container app-web-1  Recreated\n Container app-web-1  Started"},
 		{"docker pull", "docker pull x", "1.0: Pulling from x\n4c01db0b339c: Pulling fs layer\n4c01db0b339c: Pull complete\nDigest: sha256:abc\nStatus: Downloaded newer image for x:1.0\n", "", 0,
 			"1.0: Pulling from x\nDigest: sha256:abc\nStatus: Downloaded newer image for x:1.0"},
 	})
@@ -405,6 +421,15 @@ func TestPackageManagers(t *testing.T) {
 		{"nothing outdated", "npm outdated", "", "", 0, "nothing is outdated"},
 		{"pip install", "pip install -r r.txt", "Collecting a\n  Downloading a-1.whl (5 kB)\nRequirement already satisfied: b in /x\nInstalling collected packages: a\nSuccessfully installed a-1\n", "ERROR: pip's dependency resolver does not take into account all packages: c 1 requires a<1\n[notice] A new release of pip is available\n", 0,
 			"Successfully installed a-1\nERROR: pip's dependency resolver does not take into account all packages: c 1 requires a<1"},
+		{"pnpm deprecated", "pnpm install", " WARN  deprecated a@1.0.0: old\n WARN  6 deprecated subdependencies found: b@1.0.0, c@1.0.0\nDone in 1.2s\n", "", 0, "Done in 1.2s\n[+7 more: deprecated packages]"},
+		{"yarn berry", "yarn install", "➤ YN0000: · Yarn 4.5.0\n➤ YN0000: ┌ Resolution step\n➤ YN0085: │ + left-pad@npm:1.3.0\n➤ YN0000: └ Completed in 0s 345ms\n➤ YN0000: · Done in 0s 500ms\n", "", 0, "➤ YN0085: │ + left-pad@npm:1.3.0"},
+		{"yarn berry warns", "yarn install", "➤ YN0000: · Yarn 4.5.0\n➤ YN0002: │ app@workspace:. doesn't provide react (p1a2b3), requested by x.\n➤ YN0000: · Done with warnings in 0s 500ms\n", "", 0,
+			"➤ YN0002: │ app@workspace:. doesn't provide react (p1a2b3), requested by x.\n➤ YN0000: · Done with warnings in 0s 500ms"},
+		{"yarn berry fails", "yarn install", "➤ YN0000: · Yarn 4.5.0\n➤ YN0000: ┌ Fetch step\n➤ YN0035: │ x@npm:1.0.0: Package not found\n➤ YN0000: └ Completed in 0s 100ms\n➤ YN0000: · Failed with errors in 0s 200ms\n", "", 1,
+			"➤ YN0035: │ x@npm:1.0.0: Package not found\n➤ YN0000: · Failed with errors in 0s 200ms"},
+		{"pip install, new layout", "pip install a", "Collecting a\nDownloading a-1-py3-none-any.whl (62 kB)\nUsing cached b-1-py3-none-any.whl (5 kB)\n     |████████████████████████████████| 61 kB 1.2 MB/s\nInstalling collected packages: b, a\nSuccessfully installed a-1 b-1\n", "", 0, "Successfully installed a-1 b-1"},
+		{"pip build fails", "pip install a", "  error: subprocess-exited-with-error\n      error[E0308]: mismatched types\n        |\n      2 |     let x: i32 = \"a\";\n        |            ---   ^^^ expected `i32`\n        |            |\n        |            |   expected due to this\n", "", 1,
+			"  error: subprocess-exited-with-error\n      error[E0308]: mismatched types\n        |\n      2 |     let x: i32 = \"a\";\n        |            ---   ^^^ expected `i32`\n        |            |\n        |            |   expected due to this"},
 		{"pip satisfied", "pip install b", "Requirement already satisfied: b in /x\n", "", 0, "all requirements are already satisfied"},
 		{"pip list", "pip list", "Package    Version\n---------- -------\nrequests   2.31.0\n", "", 0, "Package  Version\n---------- -------\nrequests  2.31.0"},
 		{"uv sync", "uv sync", "", "Resolved 12 packages in 5ms\nDownloading x (5 MiB)\nPrepared 1 package in 1s\nInstalled 1 package in 2ms\n + x==1.0\n", 0, "Resolved 12 packages in 5ms\nInstalled 1 package in 2ms\n + x==1.0"},
@@ -481,6 +506,41 @@ Warning: Deprecated attribute
 	})
 }
 
+// However long a plan is, it shows what will be destroyed.
+func TestLongPlans(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&b, "  # aws_s3.b%d will be created\n  + resource \"aws_s3\" \"b%d\" {\n      + bucket = \"b%d\"\n    }\n\n", i, i, i)
+		if i == 100 {
+			b.WriteString("  # aws_db.main will be destroyed\n  # (because aws_db.main is not in configuration)\n  - resource \"aws_db\" \"main\" {\n      - name = \"main\" -> null\n    }\n\n")
+			b.WriteString("  # aws_vm.web must be replaced\n-/+ resource \"aws_vm\" \"web\" {\n      ~ ami = \"a\" -> \"b\" # forces replacement\n    }\n\n")
+		}
+	}
+	b.WriteString("Plan: 301 to add, 0 to change, 2 to destroy.\n")
+	got := shown(t, "terraform plan", b.String(), "", 0).Filtered
+	for _, want := range []string{"# aws_db.main will be destroyed", "# aws_vm.web must be replaced", "# forces replacement", "Plan: 301 to add"} {
+		if !strings.Contains(got, want) || !util.WasTruncated(got) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+
+	b.Reset()
+	b.WriteString("Previewing update (dev):\n     Type              Name   Plan\n")
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&b, " +   ├─ aws:s3:Bucket  b%d     create\n", i)
+		if i == 100 {
+			b.WriteString(" -   ├─ aws:rds:Db     main   delete\n +-  ├─ aws:ec2:Vm     web    replace\n")
+		}
+	}
+	b.WriteString("Resources:\n    + 301 to create\n    - 1 to delete\n")
+	got = shown(t, "pulumi preview", b.String(), "", 0).Filtered
+	for _, want := range []string{"main   delete", "web    replace", "- 1 to delete"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
 func TestHTTP(t *testing.T) {
 	const meter = "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n" +
 		"  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\r100   200  100   200    0     0   1000      0 --:--:-- --:--:-- --:--:--  1000\n"
@@ -489,6 +549,7 @@ func TestHTTP(t *testing.T) {
 		{"to a file", "curl -o a https://x.dev", "", meter, 0, "ok"},
 		{"failed", "curl https://x.dev", "", meter + "curl: (6) Could not resolve host: x.dev\n", 6, "curl: (6) Could not resolve host: x.dev"},
 		{"verbose", "curl -v https://x.dev", "hello\n", meter + "> GET / HTTP/1.1\n< HTTP/1.1 200 OK\n", 0, "> GET / HTTP/1.1\n< HTTP/1.1 200 OK\nhello"},
+		{"carriage returns", "curl https://x.dev/a.csv", "a,b\r1,2\r3,4\n", "", 0, "a,b\r1,2\r3,4"},
 		{"wget headers", "wget -qSO- https://x.dev/a", "hello\n", "  HTTP/1.1 200 OK\n  Content-Length: 5\n", 0, "  HTTP/1.1 200 OK\n  Content-Length: 5\nhello"},
 		{"wget to stdout", "wget -O- https://x.dev/a", "hello\n", "--2026-12-25 10:00:00--  https://x.dev/a\nHTTP request sent, awaiting response... 200 OK\nLength: 5 [text/plain]\n\n2026-12-25 10:00:00 (1 MB/s) - written to stdout [5/5]\n", 0, "hello"},
 		{"wget", "wget https://x.dev/a", "", "--2026-12-25 10:00:00--  https://x.dev/a\nResolving x.dev... 1.2.3.4\nHTTP request sent, awaiting response... 200 OK\nLength: 100 [text/plain]\nSaving to: 'a'\n\n     0K                       100% 1M=0s\n\n2026-12-25 10:00:00 (1 MB/s) - 'a' saved [100/100]\n", 0,
@@ -502,6 +563,13 @@ func TestHTTP(t *testing.T) {
 		got := shown(t, "curl https://x.dev", body, "", 0).Filtered
 		if len(got) > 5000 || !util.WasTruncated(got) || strings.Contains(got, "var a") || strings.Contains(got, "\ufffd") {
 			t.Errorf("%s of %d bytes, shown with %d:\n%.300s", name, len(body), len(got), got)
+		}
+	}
+	// What -w adds to the end stays.
+	long := `{"data":"` + strings.Repeat("x", 9000) + `"}`
+	for name, body := range map[string]string{"JSON": long + "\n200", "JSON on the same line": long + "200", "one line": strings.Repeat("é", 9000) + "200"} {
+		if got := shown(t, "curl -w %{http_code} x", body, "", 0).Filtered; !strings.HasSuffix(got, "200") || len(got) > 5000 || !util.WasTruncated(got) {
+			t.Errorf("%s with the status shown as\n%.300s", name, got)
 		}
 	}
 	if got := shown(t, "curl x", "[1,\n2]", "", 0).Filtered; got != "[1,\n2]" {
@@ -602,7 +670,10 @@ func TestPatchFiles(t *testing.T) {
 	const hunk = "@@ -1 +1 @@\n-x\n+y\n"
 	const deleted = "deleted file mode 100644\nindex 1..0\n--- %sa.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
 	for _, c := range []struct{ name, line, out, want string }{
-		{"binary without git", "git diff", "diff -ru a/x b/x\n--- a/x\t2026\n+++ b/x\t2026\n" + hunk + "Binary files a/i.png and b/i.png differ\nOnly in b: z\n", "x (+1 -1)\n" + hunk + "i.png (binary)\nOnly in b: z"},
+		{"binary without git", "git diff", "diff -ru a/x b/x\n--- a/x\t2026\n+++ b/x\t2026\n" + hunk + "Binary files a/i.png and b/i.png differ\nOnly in b: z\n", "x (+1 -1)\n" + hunk + "i.png (binary files differ)\nOnly in b: z"},
+		{"line endings", "git diff", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-x\r\n-y\r\n+x\n+y\n", "a (+2 -2, only the line endings changed)"},
+		{"line endings and more", "git diff", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n-x\r\n+x\n y\n-1\n+2\n", "a (+2 -2)\n@@ -1,3 +1,3 @@\n-x^M\n+x\n y\n-1\n+2"},
+		{"Windows file", "git diff", "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n x\r\n-1\r\n+2\r\n", "a (+1 -1)\n@@ -1,2 +1,2 @@\n x\n-1\n+2"},
 		{"binary", "git diff", "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n", "i.png (binary)"},
 		{"no prefix", "git diff", "diff --git src/a.txt src/a.txt\n" + fmt.Sprintf(deleted, "src/"), "src/a.txt (-1, deleted)\n@@ -1 +0,0 @@\n-x"},
 		{"other prefixes", "git diff", "diff --git i/a.txt w/a.txt\n" + fmt.Sprintf(deleted, "i/"), "a.txt (-1, deleted)\n@@ -1 +0,0 @@\n-x"},

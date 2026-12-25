@@ -14,7 +14,7 @@ import (
 var dockerNoise = regexp.MustCompile(`^(?:\s*[0-9a-f]{12}(?: |:).*\b(?:Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|` +
 	`Extracting|Pull complete|Preparing|Pushing|Already exists|Layer already exists|Mounted from .*)\s*.*` +
 	`|#\d+ (?:sha256:|DONE |CACHED|transferring |extracting |\.\.\.|resolve |exporting |writing |naming |unpacking ).*` +
-	`|\s*(?:Container|Network|Volume) \S+ +(?:Creating|Starting|Stopping|Removing|Recreate|Waiting) *.*` +
+	`|\s*(?:Container|Network|Volume) \S+ +(?:Creating|Starting|Stopping|Removing|Recreate|Waiting)\b.*` +
 	`|\[\+\] (?:Running|Building|Pulling) .*)$`)
 
 func HandleDocker(args []string, ultra bool) Result {

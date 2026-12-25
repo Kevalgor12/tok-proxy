@@ -3,8 +3,10 @@ package handlers
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
+
+	"github.com/Kevalgor12/tok-proxy/internal/run"
+	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
 // Infrastructure as code: pulumi and terraform.
@@ -18,12 +20,21 @@ var (
 	tfResourceRe = regexp.MustCompile(`^  # \S.*$`)
 	tfOpensRe    = regexp.MustCompile(`^\s*(?:([-+~<=/]+) )?(?:resource|data) "[^"]+" "[^"]+" \{$`)
 	tfChangeRe   = regexp.MustCompile(`^\s*[-+~] |# forces replacement`)
+
+	// infraMatters matches what a long plan must show: errors, and what goes away or is replaced.
+	infraMatters = regexp.MustCompile(`(?i)error|\bfail|\bdestr(?:oy|uction)|\breplace|\bdelet(?:e|ing)`)
 )
 
 func HandlePulumi(args []string, ultra bool) Result {
 	r := execute("pulumi", args)
 	_, cmdType := subcommand("pulumi", args)
-	return messages(cmdType, r, ultra, pulumiNoise)
+	return plan(tidy(combined(r), pulumiNoise), cmdType, r, ultra)
+}
+
+// plan shows what will change or has changed. Of a long one it keeps the start, the end, and what
+// is destroyed or replaced in between.
+func plan(text, cmdType string, r run.Result, ultra bool) Result {
+	return finalize(util.FocusOn(infraMatters.MatchString, text, lines(contentLines, ultra)), r, combined(r), cmdType)
 }
 
 func HandleTerraform(args []string, ultra bool) Result {
@@ -36,13 +47,7 @@ func HandleTerraform(args []string, ultra bool) Result {
 	default:
 		return messages(cmdType, r, ultra, terraformNoise)
 	}
-	res := r
-	if r.ExitCode == 2 && slices.ContainsFunc(args, func(a string) bool { return strings.HasSuffix(a, "-detailed-exitcode") }) {
-		res.ExitCode = 0 // the plan worked, and there are changes
-	}
-	shown := focused(terraformPlan(tidy(combined(r), terraformNoise)), cmdType, res, ultra)
-	shown.Exit = r.ExitCode
-	return shown
+	return plan(terraformPlan(tidy(combined(r), terraformNoise)), cmdType, r, ultra)
 }
 
 // terraformPlan shortens each resource of a plan to the line that says what will happen to it.

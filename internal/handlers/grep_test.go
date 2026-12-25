@@ -48,21 +48,38 @@ func TestGrepPassthrough(t *testing.T) {
 func TestClipMatch(t *testing.T) {
 	line := strings.Repeat("a", 300) + "find(Me)" + strings.Repeat("b", 300)
 	for args, want := range map[string]string{
-		"grep -rn find(Me) .":       "find(Me)",
-		"grep -rnE find\\(Me\\) .":  "find(Me)",
-		"grep -rnF find(Me) .":      "find(Me)",
-		"grep -rni -e FIND .":       "find(Me)",
-		"grep -rn no\\|find .":      "find(Me)",
-		"grep -m 5 -rn find .":      "find(Me)",
-		"grep --regexp=find -rn .":  "find(Me)",
-		"rg -g *.ts find\\(Me\\) .": "find(Me)",
-		"rg (?<=x)y .":              "aaaa", // Go can't read it
+		"grep -rn find(Me) .":                "find(Me)",
+		"grep -rnE find\\(Me\\) .":           "find(Me)",
+		"grep -rnF find(Me) .":               "find(Me)",
+		"grep -rni -e FIND .":                "find(Me)",
+		"grep -rn no\\|find .":               "find(Me)",
+		"grep -m 5 -rn find .":               "find(Me)",
+		"grep --regexp=find -rn .":           "find(Me)",
+		"rg -g *.ts find\\(Me\\) .":          "find(Me)",
+		"grep -rn --include *.ts find .":     "find(Me)",
+		"grep -rn --exclude-dir dist find .": "find(Me)",
+		"rg --type ts find .":                "find(Me)",
+		"rg --glob !x find .":                "find(Me)",
+		"grep -rn FIND . -i":                 "find(Me)",
+		"grep -rn find\\(Me\\) . -E":         "find(Me)",
+		"rg (?<=x)y .":                       "aaaa", // Go can't read it
 	} {
 		argv := strings.Fields(args)
 		got := clipMatch(line, grepPattern(argv[0], argv[1:]))
 		if !strings.Contains(got, want) || len(got) > grepClipLine+40 {
 			t.Errorf("%s: %q", args, got)
 		}
+	}
+}
+
+// A line can hold carriage returns, such as the progress in a log.
+func TestGrepKeepsCarriageReturns(t *testing.T) {
+	const out = "a.log:3:50%\r100% found\r\nb.log:1:found\r\n"
+	if got := groupGrepMatches(out, false, 100, nil); got != "a.log\n  3: 50%\r100% found\nb.log\n  1: found" {
+		t.Errorf("grouped = %q", got)
+	}
+	if got := grepLines(out, nil); got != "a.log:3: 50%\r100% found\nb.log:1: found" {
+		t.Errorf("lines = %q", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/run"
@@ -13,8 +14,8 @@ var (
 	// npmNoise matches progress and advertising while packages are installed.
 	npmNoise = regexp.MustCompile(`^(?:npm notice.*|npm timing .*|\d+ packages? (?:are|is) looking for funding|\s*run .npm fund. for details` +
 		`|Progress: resolved .*|[+-]{3,}|Lockfile is up to date, resolution step is skipped|\[\d+/\d+\] .*|info (?:Direct|All) dependencies` +
-		`|➤ YN0000: (?:[┌└·] .*|│? *$|Done.*)|➤ YN0013:.*)$`)
-	npmDeprecated = regexp.MustCompile(`(?i)^(?:npm warn deprecated|\s*WARN\s+deprecated|\s*WARN\s+\d+ deprecated subdependencies)`)
+		`|➤ YN0000: (?:[┌└] .*|│? *$|(?:· )?(?:Yarn|Done in) .*)|➤ YN0013:.*)$`)
+	npmDeprecated = regexp.MustCompile(`(?i)^(?:npm warn deprecated|\s*WARN\s+deprecated|\s*WARN\s+(\d+) deprecated subdependencies)`)
 
 	// scriptNoise matches what package managers print around a script of the project.
 	scriptNoise = regexp.MustCompile(`^(?:> \S+@\S*(?: .*)?|yarn run v[\d.]+|Done in [\d.]+m?s\.?|info Visit https://yarnpkg\.com/\S+ for documentation about this command\.)$`)
@@ -55,8 +56,12 @@ func installed(cmdType string, r run.Result, ultra bool) Result {
 	var kept []string
 	deprecated := 0
 	for _, line := range nonEmptyLines(tidy(combined(r), npmNoise)) {
-		if npmDeprecated.MatchString(line) {
-			deprecated++
+		if m := npmDeprecated.FindStringSubmatch(line); m != nil {
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				n = 1 // the line is about one package
+			}
+			deprecated += n
 			continue
 		}
 		kept = append(kept, line)

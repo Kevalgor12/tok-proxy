@@ -88,3 +88,17 @@ func TestRotateIfLarge(t *testing.T) {
 		t.Error("large log should move to .1")
 	}
 }
+
+// Tools name an error in many ways.
+func TestFocusLinesKnowsErrors(t *testing.T) {
+	for _, line := range []string{
+		"TypeError: x is not a function", "KeyError: 'id'", "Caused by: java.lang.NullPointerException", "fatal: bad object HEAD",
+		"found 3 errors", "2 unhandled exceptions", "a.c:(.text+0x5): undefined reference to `main'", "Segmentation fault",
+	} {
+		lines := strings.Split(numbered(300), "\n")
+		lines[150] = line
+		if got := FocusLines(strings.Join(lines, "\n"), 40); !strings.Contains(got, line) {
+			t.Errorf("FocusLines dropped %q", line)
+		}
+	}
+}

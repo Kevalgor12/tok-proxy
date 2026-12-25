@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -39,12 +40,45 @@ func HeadTail(text string, maxLines, head int) string {
 	return strings.Join(out, "\n")
 }
 
-var errorLineRe = regexp.MustCompile(`(?i)(\berror\b|\berr!|\bfail(ed|ure|ures|ing)?\b|\bexception\b|\bpanic\b|traceback|\bassert|\bexpected\b|\breceived\b|✗|×|✘|✕|●)`)
+// errorLineRe matches a line that looks like an error, also in a name such as TypeError.
+var errorLineRe = regexp.MustCompile(`(?i)(errors?\b|\berr!|\bfail(ed|ure|ures|ing)?\b|exceptions?\b|\bfatal\b|\bpanic\b|traceback|\bassert|\bexpected\b|\breceived\b` +
+	`|undefined reference|segmentation fault|✗|×|✘|✕|●)`)
+
+// errorStarts holds, by their first byte, the starts of what errorLineRe looks for.
+var errorStarts = starts("err", "fail", "exception", "fatal", "panic", "traceback", "assert", "expected", "received",
+	"undefined reference", "segmentation fault", "✗", "×", "✘", "✕", "●")
+
+func starts(words ...string) (byFirst [256][]string) {
+	for _, w := range words {
+		for _, c := range []byte{w[0], strings.ToUpper(w[:1])[0]} {
+			if !slices.Contains(byFirst[c], w) {
+				byFirst[c] = append(byFirst[c], w)
+			}
+		}
+	}
+	return byFirst
+}
+
+// looksLikeError reports whether errorLineRe matches a line. Most lines have none of its words,
+// and looking for these first is many times faster in an output of some megabytes.
+func looksLikeError(line string) bool {
+	for i := 0; i < len(line); i++ {
+		for _, w := range errorStarts[line[i]] {
+			if len(line)-i >= len(w) && strings.EqualFold(line[i:i+len(w)], w) {
+				return errorLineRe.MatchString(line)
+			}
+		}
+	}
+	return false
+}
 
 // FocusLines shortens long output to about maxLines lines while keeping what matters when
 // something went wrong: the first few lines, every line that looks like an error (plus the
 // line after it), and the end of the output, where tools print their summary.
-func FocusLines(text string, maxLines int) string {
+func FocusLines(text string, maxLines int) string { return FocusOn(looksLikeError, text, maxLines) }
+
+// FocusOn is FocusLines for text in which other lines matter than those of an error.
+func FocusOn(matters func(line string) bool, text string, maxLines int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if maxLines <= 0 || len(lines) <= maxLines {
 		return text
@@ -60,7 +94,7 @@ func FocusLines(text string, maxLines int) string {
 	}
 	budget := maxLines - head - tailN
 	for i := head; i < len(lines)-tailN && budget > 0; i++ {
-		if !errorLineRe.MatchString(lines[i]) {
+		if !matters(lines[i]) {
 			continue
 		}
 		for j := i; j <= i+1 && j < len(lines) && budget > 0; j++ {
@@ -112,6 +146,19 @@ func ClipAround(s string, at, n int) string {
 		text += fmt.Sprintf(" ...[+%d chars]", left)
 	}
 	return text
+}
+
+// ClipMiddle shortens a long line to its first head and its last tail runes, and marks the cut.
+func ClipMiddle(s string, head, tail int) string {
+	if len(s) <= head+tail {
+		return s
+	}
+	r := []rune(s)
+	left := len(r) - head - tail
+	if left <= 0 {
+		return s
+	}
+	return fmt.Sprintf("%s ...[+%d chars]... %s", string(r[:head]), left, string(r[len(r)-tail:]))
 }
 
 // RotateIfLarge renames path to path+".1" (replacing an older rotation) once it grows past

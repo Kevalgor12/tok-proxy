@@ -77,7 +77,11 @@ func shortEslint(text string, ultra bool) string {
 	for i, name := range names {
 		names[i] = fmt.Sprintf("%s %d", name, rules[name])
 	}
-	return util.HeadTail(strings.Join(rows, "\n"), n, n-5) + "\nBy rule: " + strings.Join(names, ", ")
+	shown := util.HeadTail(strings.Join(rows, "\n"), n, n-5)
+	if len(names) > 0 {
+		shown += "\nBy rule: " + strings.Join(names, ", ")
+	}
+	return shown
 }
 
 // HandleTsc handles the TypeScript compiler.
@@ -156,6 +160,9 @@ func groupTscErrors(text string) (list string, found bool) {
 func HandleRuff(args []string, ultra bool) Result {
 	r := execute("ruff", args)
 	words, cmdType := subcommand("ruff", args)
+	if slices.Contains(args, "--diff") {
+		return content(cmdType, r, ultra)
+	}
 	switch words[0] {
 	case "check":
 		return messages(cmdType, r, ultra, ruffFrameRe)

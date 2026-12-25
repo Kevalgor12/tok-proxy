@@ -24,14 +24,20 @@ func StripAnsi(raw string) string {
 		raw = redrawnRe.ReplaceAllString(raw, "$1")
 		raw = strings.ReplaceAll(raw, "\r", "")
 	}
-	return spinnerRe.ReplaceAllString(raw, "$1")
+	if strings.Contains(raw, spinnerStart) {
+		raw = spinnerRe.ReplaceAllString(raw, "$1")
+	}
+	return raw
 }
+
+const spinnerStart = "\xe2\xa0" // the bytes that all of spinnerRe's characters start with
 
 // StripColors removes control sequences only, for text whose lines may hold carriage returns of
 // their own.
-func StripColors(raw string) string {
-	return strings.ReplaceAll(ansiCodes.ReplaceAllString(raw, ""), "\r\n", "\n")
-}
+func StripColors(raw string) string { return strings.ReplaceAll(StripCodes(raw), "\r\n", "\n") }
+
+// StripCodes is StripColors for text in which the line endings matter as well.
+func StripCodes(raw string) string { return ansiCodes.ReplaceAllString(raw, "") }
 
 // Truncate keeps the first maxLines lines and notes how many were dropped.
 func Truncate(text string, maxLines int) string {

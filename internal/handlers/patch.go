@@ -31,6 +31,7 @@ type patchFile struct {
 	added, removed   int
 	hunks            []patchHunk
 	hidden           bool // lock or generated file: counts only
+	sameText         bool // only the line endings changed
 	binary           bool
 	renamedFrom      string
 	copied           bool // from renamedFrom, which is still there
@@ -62,7 +63,10 @@ var (
 // file; lock and generated files show counts only; long lines are clipped. Output stops at
 // maxLines, listing the files that did not fit. It returns "" when raw holds no patch.
 func compactPatch(raw string, maxLines, context int) string {
-	clean := util.StripColors(raw) // a changed line may hold a carriage return
+	clean := util.StripCodes(raw) // a changed line may hold a carriage return
+	if strings.Count(clean, "\r\n") == strings.Count(clean, "\n") {
+		clean = strings.ReplaceAll(clean, "\r\n", "\n") // the line endings are those of the tool
+	}
 	if mergeDiffRe.MatchString(clean) || contextDiffRe.MatchString(clean) {
 		return "" // merge and context diffs have other prefixes; show them as they are
 	}
@@ -141,11 +145,9 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 		items = append(items, patchItem{file: cur})
 	}
 	for _, line := range strings.Split(clean, "\n") {
-		line = strings.TrimRight(line, "\r")
-
 		if hunk != nil && (hunk.oldLeft > 0 || hunk.newLeft > 0 || strings.HasPrefix(line, "\\")) {
-			if line == "" {
-				line = " " // git can leave out the space of an empty line
+			if line == "" || line == "\r" {
+				line = " " + line // git can leave out the space of an empty line
 			}
 			switch line[0] {
 			case '+':
@@ -162,6 +164,7 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 			continue
 		}
 		hunk = nil
+		line = strings.TrimRight(line, "\r")
 
 		if paths, ok := strings.CutPrefix(line, "diff --git "); ok {
 			name, sure := gitPathName(paths)
@@ -216,7 +219,7 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 		// Without git, a binary file has only this line.
 		if m := binaryRe.FindStringSubmatch(line); m != nil && (cur == nil || !cur.sawDiffHeader || cur.binary || len(cur.hunks) > 0) {
 			startFile(patchPathName(m[2]))
-			cur.binary = true
+			cur.tags = append(cur.tags, "binary files differ")
 			continue
 		}
 
@@ -271,8 +274,54 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 		if lockFileRe.MatchString(f.name) || generatedRe.MatchString(f.name) {
 			f.hidden = true
 		}
+		f.settleLineEndings()
 	}
 	return items, files
+}
+
+// settleLineEndings takes the carriage return off the end of each line. Where only some of the
+// changed lines have one, it is part of the change, and it becomes ^M, as git shows it.
+func (f *patchFile) settleLineEndings() {
+	with, without := 0, 0
+	same := true
+	for _, h := range f.hunks {
+		var removed, added []string // of the changes since the last line of context
+		compare := func() {
+			same = same && slices.Equal(removed, added)
+			removed, added = nil, nil
+		}
+		for _, l := range h.lines {
+			text, cr := strings.CutSuffix(l[1:], "\r")
+			switch l[0] {
+			case '-':
+				removed = append(removed, text)
+			case '+':
+				added = append(added, text)
+			case '\\':
+				continue
+			default:
+				compare()
+				continue
+			}
+			if cr {
+				with++
+			} else {
+				without++
+			}
+		}
+		compare()
+	}
+	mixed := with > 0 && without > 0
+	f.sameText = mixed && same
+	for _, h := range f.hunks {
+		for i, l := range h.lines {
+			text, cr := strings.CutSuffix(l, "\r")
+			if cr && mixed && l[0] != ' ' {
+				text += "^M"
+			}
+			h.lines[i] = text
+		}
+	}
 }
 
 // gitPathName returns the path from a "diff --git" line, which has it twice, with prefixes such as
@@ -364,13 +413,15 @@ func renderPatchFile(f *patchFile, context int) []string {
 			kind = "generated"
 		}
 		tags = append(tags, kind+", changes hidden")
+	} else if f.sameText {
+		tags = append(tags, "only the line endings changed")
 	}
 	header := f.name
 	if len(tags) > 0 {
 		header += " (" + strings.Join(tags, ", ") + ")"
 	}
 	out := []string{header}
-	if f.hidden {
+	if f.hidden || f.sameText {
 		return out
 	}
 	for _, h := range f.hunks {

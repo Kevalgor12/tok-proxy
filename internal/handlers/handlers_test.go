@@ -55,6 +55,25 @@ Untracked files:
 		t.Errorf("detached = %q", got)
 	}
 
+	for _, c := range []struct{ name, in, want string }{
+		{"cherry-pick", "On branch main\nCherry-pick currently in progress.\n  (run \"git cherry-pick --continue\" to continue)\n\nnothing to commit, working tree clean\n",
+			"## main\nCherry-pick currently in progress\nnothing to commit, working tree clean"},
+		{"revert", "On branch main\nYou are currently reverting commit 1a2b3c4.\n  (fix conflicts and run \"git revert --continue\")\n\nUnmerged paths:\n\tboth modified:   a.txt\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n",
+			"## main\nreverting commit 1a2b3c4\nUU a.txt"},
+		{"rebase", "interactive rebase in progress; onto 5d6e7f8\nLast command done (1 command done):\n   pick 1a2b3c4 First\nNext commands to do (2 remaining commands):\n   pick 2b3c4d5 Second\n   squash 3c4d5e6 Third\n  (use \"git rebase --edit-todo\" to view and edit)\n" +
+			"You are currently rebasing branch 'x' on '5d6e7f8'.\n  (fix conflicts and then run \"git rebase --continue\")\n\nUnmerged paths:\n\tboth modified:   a.txt\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n",
+			"interactive rebase in progress; onto 5d6e7f8\nLast command done (1 command done):\n   pick 1a2b3c4 First\nNext commands to do (2 remaining commands):\n   pick 2b3c4d5 Second\n   squash 3c4d5e6 Third\nrebasing branch 'x' on '5d6e7f8'\nUU a.txt"},
+		{"without untracked files", "On branch main\nChanges not staged for commit:\n\tmodified:   a.txt\n\nUntracked files not listed (use -u option to show untracked files)\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n",
+			"## main\nUntracked files not listed (use -u option to show untracked files)\n M a.txt"},
+		{"stash", "On branch main\nnothing to commit, working tree clean\nYour stash currently has 2 entries\n", "## main\nYour stash currently has 2 entries\nnothing to commit, working tree clean"},
+		{"only untracked", "On branch main\nUntracked files:\n\ta.txt\n\nnothing added to commit but untracked files present (use \"git add\" to track)\n", "## main\n?? a.txt"},
+		{"unknown change", "On branch main\nChanges not staged for commit:\n\tunmerged:   a.txt\n", "On branch main\nChanges not staged for commit:\n\tunmerged:   a.txt"},
+	} {
+		if got := formatGitStatus(c.in, false, 150); got != c.want {
+			t.Errorf("%s =\n%s\nwant\n%s", c.name, got, c.want)
+		}
+	}
+
 	// Short and porcelain output is already compact: it passes through.
 	short := "## main...origin/main\n M a.go\n?? new.txt\n D old.go"
 	if got := formatGitStatus(short+"\n", false, 150); got != short {

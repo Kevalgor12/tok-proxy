@@ -41,6 +41,9 @@ func TestGhLists(t *testing.T) {
 		{"PRs", "gh pr list --state all", "12\tFix the parser\tfix/parser\tOPEN\t2026-12-20\n9\tAdd a flag\tfeat/flag\tMERGED\t2026-12-01\n", "", 0,
 			"2 PRs\n  #12 Fix the parser [fix/parser]\n  #9 Add a flag [feat/flag] (merged)"},
 		{"issues", "gh issue list -s closed", "31\tCLOSED\tCrash on start\tbug\t2026-12-02\n", "", 0, "1 issue\n  #31 Crash on start [bug] (closed)"},
+		// gh stops at 30 rows unless it is told otherwise.
+		{"a full list", "gh issue list", strings.Repeat("31\tOPEN\tCrash\t\t2026-12-02\n", 30), "", 0, "first 30 issues" + strings.Repeat("\n  #31 Crash", 30)},
+		{"a full list of 2", "gh pr list --limit 2", strings.Repeat("9\tAdd a flag\tfeat/flag\tOPEN\t2026-12-01\n", 2), "", 0, "first 2 PRs" + strings.Repeat("\n  #9 Add a flag [feat/flag]", 2)},
 		{"no PRs", "gh pr list", "", "no open pull requests in x/y\n", 0, "no open pull requests in x/y"},
 		{"another layout", "gh run list", "weird\tlayout\t42\n", "", 0, "weird\tlayout\t42"},
 		{"checks", "gh pr checks 1", "build (x)\tpass\t1m\thttps://x.dev/1\t\nlint x\tfail\t2m\thttps://x.dev/2\t\ndeploy\tpending\t0\thttps://x.dev/3\t\ndocs\tskipping\t0\thttps://x.dev/4\t\n", "", 1,

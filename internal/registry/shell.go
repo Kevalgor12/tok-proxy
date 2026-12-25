@@ -437,10 +437,7 @@ func changedByGitBash(arg string) bool {
 	return false
 }
 
-var (
-	grepValueOptions = set("--after-context --before-context --context --max-count --include --exclude --exclude-from --exclude-dir --label --binary-files --directories --devices")
-	grepPatternRe    = regexp.MustCompile(`^(?:-[A-Za-z]*[ef]|--regexp|--file)`)
-)
+var grepPatternRe = regexp.MustCompile(`^(?:-[A-Za-z]*[ef]|--regexp|--file)`)
 
 // patternIsPath reports whether the pattern among the args of grep starts with a slash. Git Bash
 // would turn /tmp/a or /c/a into the Windows path of that folder, which is the same for a file to
@@ -453,7 +450,7 @@ func patternIsPath(args []string) bool {
 			return i+1 < len(args) && slash(args[i+1])
 		case grepPatternRe.MatchString(a):
 			return slices.ContainsFunc(args, slash)
-		case grepValueOptions[a], len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.IndexByte("ABCmdD", a[len(a)-1]) >= 0:
+		case TakesValue("grep", a), len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.IndexByte("ABCmdD", a[len(a)-1]) >= 0:
 			i++
 		case !strings.HasPrefix(a, "-"):
 			return slash(a)

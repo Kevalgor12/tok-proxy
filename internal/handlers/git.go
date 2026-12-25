@@ -26,7 +26,7 @@ func HandleGit(args []string, ultra bool, cfg config.Config) Result {
 	}
 	maxLines, diffLines := lines(cfg.Filters.MaxOutputLines, ultra), lines(cfg.Filters.Git.DiffMaxLines, ultra)
 	asPrinted := func(text string) string {
-		return util.HeadTail(strings.TrimRight(util.StripAnsi(text), "\n"), maxLines, maxLines*2/3)
+		return util.HeadTail(strings.TrimRight(util.StripColors(text), "\n"), maxLines, maxLines*2/3)
 	}
 	patch := func() string {
 		return firstNonEmpty(compactPatch(r.Stdout, diffLines, contextLines(subArgs)), asPrinted(r.Stdout))
@@ -289,12 +289,13 @@ var (
 	divergedRe     = regexp.MustCompile(`^Your branch and '(.+)' have diverged,$`)
 	divergedNumRe  = regexp.MustCompile(`^and have (\d+) and (\d+) different commits each`)
 	goneRe         = regexp.MustCompile(`^Your branch is based on '(.+)', but the upstream is gone\.$`)
-	stateNoteRe    = regexp.MustCompile(`(?i)^(you have unmerged paths|all conflicts fixed|you are currently|you are in the middle|(interactive )?rebase in progress|no commits yet)`)
+	statusFillerRe = regexp.MustCompile(`^(?:\s*|nothing (?:added )?to commit.*|no changes added to commit.*|and have \d+ and \d+ different commits each.*)$`)
 )
 
 // formatGitStatus turns git's long status into the short form agents know: a "## branch"
-// line with upstream and ahead/behind, then one "XY path" line per file (X staged, Y not
-// staged, ?? untracked). Short and porcelain output is already compact and passes through.
+// line with upstream and ahead/behind, then what git says about the state, such as a rebase, and
+// one "XY path" line per file (X staged, Y not staged, ?? untracked). Short and porcelain output is
+// already compact and passes through.
 // Output tok doesn't recognize (a translated git, say) passes through rather than being
 // reported as clean.
 func formatGitStatus(raw string, ultra bool, maxLines int) string {
@@ -348,19 +349,23 @@ func formatGitStatus(raw string, ultra bool, maxLines int) string {
 		if m := statusEntryRe.FindStringSubmatch(line); m != nil && section != "" {
 			kind, path := m[1], m[2]
 			switch section {
-			case "staged":
-				if code, ok := statusCodes[kind]; ok {
-					add(path).x = code
+			case "staged", "unstaged":
+				code, ok := statusCodes[kind]
+				if !ok {
+					return passthrough()
 				}
-			case "unstaged":
-				if code, ok := statusCodes[kind]; ok {
+				if section == "staged" {
+					add(path).x = code
+				} else {
 					add(path).y = code
 				}
 			case "unmerged":
-				if code, ok := unmergedCodes[kind]; ok {
-					e := add(path)
-					e.x, e.y = code[:1], code[1:]
+				code, ok := unmergedCodes[kind]
+				if !ok {
+					return passthrough()
 				}
+				e := add(path)
+				e.x, e.y = code[:1], code[1:]
 			case "untracked":
 				e := add(m[0][1:])
 				e.x, e.y = "?", "?"
@@ -396,7 +401,7 @@ func formatGitStatus(raw string, ultra bool, maxLines int) string {
 			}
 		case goneRe.MatchString(line):
 			upstream, track = goneRe.FindStringSubmatch(line)[1], "gone"
-		case stateNoteRe.MatchString(line):
+		case !statusFillerRe.MatchString(line):
 			notes = append(notes, strings.TrimSuffix(strings.TrimPrefix(line, "You are currently "), "."))
 		}
 	}

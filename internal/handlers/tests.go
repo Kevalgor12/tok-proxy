@@ -18,6 +18,7 @@ import (
 // testRunner describes the output of one runner.
 type testRunner struct {
 	summary *regexp.Regexp // the line that counts the tests
+	mark    string         // a part of that line which is much faster to look for
 	passed  *regexp.Regexp // a test that passed, or a file of them
 	noise   *regexp.Regexp // progress and headers
 	spaced  bool           // a blank line comes before each heading with the least indent
@@ -28,31 +29,39 @@ const tick = `[✓✔√]`
 var testRunners = map[string]testRunner{
 	"jest": {
 		summary: regexp.MustCompile(`(?m)^Tests: +.*\d+ total`),
+		mark:    "Tests:",
 		passed:  regexp.MustCompile(`^(?:PASS .*|\s+` + tick + ` .*)$`),
 		noise:   regexp.MustCompile(`^(?:Ran all test suites.*|Snapshots: +0 total|\s*Running coverage on untested files\.\.\.)$`),
 	},
 	"vitest": {
 		summary: regexp.MustCompile(`(?m)^\s+Tests +.*\(\d+\)`),
+		mark:    "Tests ",
 		passed:  regexp.MustCompile(`^\s*` + tick + ` .*$`),
 		noise:   regexp.MustCompile(`^(?:\s*RUN +v.*|\s*Start at +.*|⎯+)$`),
 	},
 	"mocha": {
 		summary: regexp.MustCompile(`(?m)^\s+\d+ passing \(`),
+		mark:    " passing (",
 		passed:  regexp.MustCompile(`^\s+` + tick + ` .*$`),
 		spaced:  true,
 	},
 	"pytest": {
 		summary: regexp.MustCompile(`(?m)^(?:=+ )?.*\b\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed)\b.* in [\d.]+s`),
-		passed:  regexp.MustCompile(`^(?:\S.* PASSED +\[ *\d+%\]|(?:\S+ )?\.+ *(?:\[ *\d+%\])?|\S+ \.+)$`),
+		mark:    " in ",
+		// With -s there are no percentages, and with -n the name of a test comes first on its own.
+		passed: regexp.MustCompile(`^(?:\S.* PASSED +\[ *\d+%\]|(?:\S+::.* )?PASSED *|\[gw\d+\] \[ *\d+%\] PASSED .*|(?:\S+\.\w+ )?\.+ *(?:\[ *\d+%\])?)$`),
 		noise: regexp.MustCompile(`^(?:=+ test session starts =+|platform \S+ -- Python .*|cachedir: .*|rootdir: .*|configfile: .*|plugins: .*` +
-			`|asyncio: mode=.*|(?:collecting \.\.\. ?)?collected \d+ items?|metadata: .*)$`),
+			`|asyncio: mode=.*|(?:collecting \.\.\. ?)?collected \d+ items?|metadata: .*` +
+			`|created: \d+/\d+ workers?|\d+ workers? \[\d+ items?\].*|scheduling tests via .*|\S+::\S+ *)$`),
 	},
 	"rspec": {
 		summary: regexp.MustCompile(`(?m)^\d+ examples?, \d+ failures?`),
+		mark:    " example",
 		noise:   regexp.MustCompile(`^(?:[.F*]+|Randomized with seed \d+|Run options: .*)$`),
 	},
 	"minitest": {
 		summary: regexp.MustCompile(`(?m)^\d+ (?:runs|tests), \d+ assertions, \d+ failures, \d+ errors`),
+		mark:    " assertions, ",
 		noise:   regexp.MustCompile(`^(?:[.FES]+|Run options: .*|# Running:|Finished in .*)$`),
 	},
 	"playwright": {
@@ -65,11 +74,16 @@ var testRunners = map[string]testRunner{
 // dropPassed shortens the output of a test runner that it can tell by its summary.
 func dropPassed(text string) string {
 	for _, name := range []string{"jest", "vitest", "mocha", "pytest", "rspec", "minitest", "playwright"} {
-		if testRunners[name].summary.MatchString(text) {
+		if testRunners[name].counts(text) {
 			return testRunners[name].shorten(text)
 		}
 	}
 	return text
+}
+
+// counts reports whether a text has the line that counts the tests.
+func (t testRunner) counts(text string) bool {
+	return strings.Contains(text, t.mark) && t.summary.MatchString(text)
 }
 
 func (t testRunner) shorten(text string) string {
@@ -150,7 +164,7 @@ func HandleTests(runner string, args []string, ultra bool) Result {
 func tested(runner, cmdType string, r run.Result, ultra bool) Result {
 	text := util.StripAnsi(combined(r))
 	t := testRunners[runner]
-	if !t.summary.MatchString(text) {
+	if !t.counts(text) {
 		// No tests ran, or the caller asked for something else, such as a list of them.
 		return content(cmdType, r, ultra)
 	}

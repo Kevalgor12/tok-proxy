@@ -19,6 +19,7 @@ import (
 const (
 	smallBody = 2000 // a JSON body up to this size is shown as it is
 	longLine  = 2000 // characters kept of one line, such as minified code
+	lineEnd   = 100  // characters kept of its end, where curl -w prints the status
 	pageText  = 3000 // characters kept of a web page's text
 )
 
@@ -155,12 +156,17 @@ func envLists(program string, args []string) (set []string, lists bool) {
 // shortBody shortens a response: a large JSON document to its structure, a web page to its
 // text, and anything else to its first and last lines. What is cut is marked.
 func shortBody(body string, ultra bool) string {
-	clean := strings.TrimSpace(util.StripAnsi(body))
+	clean := strings.TrimSpace(util.StripColors(body))
 	var parsed any
-	if len(clean) > smallBody && json.Unmarshal([]byte(clean), &parsed) == nil {
-		structure := jsonStringify(filter.ExtractStructure(parsed))
-		return fmt.Sprintf("JSON (%s), structure only:\n%s\n[+%d more characters]",
-			util.FormatBytes(len(clean)), cutMiddle(structure, ultra), max(len(clean)-len(structure), 1))
+	doc := json.NewDecoder(strings.NewReader(clean))
+	if len(clean) > smallBody && doc.Decode(&parsed) == nil {
+		// Something short after the document is what -w prints, such as the status.
+		size := int(doc.InputOffset())
+		if rest := strings.TrimSpace(clean[size:]); size > smallBody && len(rest) <= lineEnd {
+			structure := jsonStringify(filter.ExtractStructure(parsed))
+			return strings.TrimSpace(fmt.Sprintf("JSON (%s), structure only:\n%s\n[+%d more characters]\n%s",
+				util.FormatBytes(size), cutMiddle(structure, ultra), max(size-len(structure), 1), rest))
+		}
 	}
 	if htmlDocRe.MatchString(clean) {
 		text := htmlTagRe.ReplaceAllString(htmlUnseenRe.ReplaceAllString(clean, " "), " ")
@@ -176,18 +182,11 @@ func shortBody(body string, ultra bool) string {
 	return clipLines(cutMiddle(clean, ultra))
 }
 
-// clipLines cuts very long lines and says how much of them is missing.
+// clipLines cuts the middle out of very long lines.
 func clipLines(text string) string {
 	rows := strings.Split(text, "\n")
-	left := 0
 	for i, row := range rows {
-		if runes := []rune(row); len(runes) > longLine {
-			rows[i] = string(runes[:longLine])
-			left += len(runes) - longLine
-		}
-	}
-	if left > 0 {
-		rows = append(rows, fmt.Sprintf("[+%d more characters]", left))
+		rows[i] = util.ClipMiddle(row, longLine, lineEnd)
 	}
 	return strings.Join(rows, "\n")
 }

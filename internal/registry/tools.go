@@ -44,7 +44,15 @@ var valueOptions = map[string]map[string]bool{
 	"go":     set("-C"),
 	"cargo":  set("--color --config -Z -C --manifest-path"),
 	"pulumi": set("-C --cwd -s --stack --color"),
+	"grep": set("--after-context --before-context --context --max-count --include --exclude --exclude-from --exclude-dir --label " +
+		"--binary-files --directories --devices --regexp --file"),
+	"rg": set("--after-context --before-context --context --max-count --glob --iglob --type --type-not --type-add --type-clear --regexp --file " +
+		"--replace --encoding --engine --color --colors --sort --sortr --threads --max-depth --max-columns --max-filesize --ignore-file " +
+		"--pre --pre-glob --context-separator --field-match-separator --field-context-separator --path-separator"),
 }
+
+// TakesValue reports whether an option of a tool takes the next argument as its value.
+func TakesValue(tool, option string) bool { return valueOptions[tool][option] }
 
 // nextWord returns the index of the first of a tool's args, from i on, that is neither an
 // option nor the value of one. It is past the end when there is none.

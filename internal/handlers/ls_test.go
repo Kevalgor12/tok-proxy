@@ -74,6 +74,22 @@ func TestCompactLsRecursiveSkipsNoise(t *testing.T) {
 	}
 }
 
+// A folder that can't be read isn't an empty one.
+func TestTreeUnreadableFolder(t *testing.T) {
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o700)
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("this user can read every folder")
+	}
+	if got := HandleTree([]string{dir}, false, config.Defaults()).Filtered; !strings.Contains(got, "locked/ (can't be read)") {
+		t.Errorf("tree =\n%s", got)
+	}
+}
+
 func TestHumanSize(t *testing.T) {
 	for in, want := range map[string]string{"0": "0", "512": "512", "2048": "2K", "1536": "1.5K", "5242880": "5M", "1.2K": "1.2K"} {
 		if got := humanSize(in); got != want {

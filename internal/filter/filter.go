@@ -1,4 +1,4 @@
-// Package filter holds tok's compression primitives: language-aware source stripping,
+// Package filter holds the ways in which tok shortens text: language-aware source stripping,
 // output line dedup, and JSON structure extraction. Pure functions, no I/O.
 package filter
 
@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
@@ -32,46 +33,54 @@ func LangFromPath(p string) string {
 }
 
 var (
-	reTsxProps   = regexp.MustCompile(`interface\s+\w*Props|type\s+\w*Props\s*=|\bprops\.\w+`)
-	reHooks      = regexp.MustCompile(`\buse[A-Z]\w+\s*\(`)
-	reComponent  = regexp.MustCompile(`export\s+(default\s+)?(function|const)\s+[A-Z]`)
-	reReturnJSX  = regexp.MustCompile(`\breturn\s*\(\s*<`)
-	reClass      = regexp.MustCompile(`\bclass\s+\w+`)
-	reInterface  = regexp.MustCompile(`\binterface\s+\w+`)
-	reExport     = regexp.MustCompile(`\bexport\s+(default\s+|const\s+|function\s+|class\s+|interface\s+|type\s+|enum\s+|let\s+|var\s+)`)
-	reFunction   = regexp.MustCompile(`\bfunction\s+\w+|\bconst\s+\w+\s*=\s*(async\s+)?\(`)
-	reAsync      = regexp.MustCompile(`\basync\s+(function|\()`)
-	reImportLine = regexp.MustCompile(`(?m)^import\s+`)
-	rePyClass    = regexp.MustCompile(`(?m)^\s*class\s+\w+`)
-	rePyDef      = regexp.MustCompile(`(?m)^\s*(async\s+)?def\s+\w+`)
-	rePyImport   = regexp.MustCompile(`(?m)^(import\s+|from\s+\w)`)
-	reGoFunc     = regexp.MustCompile(`(?m)^func\s+`)
-	reGoType     = regexp.MustCompile(`(?m)^type\s+\w+`)
-	reGoImport   = regexp.MustCompile(`(?m)^import\s+`)
+	reHooks     = regexp.MustCompile(`\buse[A-Z]\w+\s*(?:<[^>\n]*>\s*)?\(`)
+	reClass     = regexp.MustCompile(`\bclass\s+\w+`)
+	reInterface = regexp.MustCompile(`\binterface\s+\w+`)
+	reExport    = regexp.MustCompile(`(?m)^\s*(?:export\b|module\.exports\b|exports\.\w+\s*=)`)
+	reImport    = regexp.MustCompile(`(?m)^\s*import\b|\brequire\(["']`)
+	reAsync     = regexp.MustCompile(`\basync\s*(?:\(|[\w$#*])`)
+	// reFunction matches a function, a method, or an arrow function that gets a name. The first
+	// group is not empty for a type, and the second is the name of a method.
+	reFunction = regexp.MustCompile(`(?m)\bfunction\b|(?:\b(type)\s+)?[\w$]+\s*(?::[^=;\n]+)?=\s*(?:async\s*)?(?:\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^=;{}\n]+)?|[\w$]+)\s*=>` +
+		`|^\s+(?:(?:public|private|protected|static|override|async|get|set)\s+)*([\w$#]+)\s*(?:<[^>\n]*>)?\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^{};=\n]+)?\{`)
+	rePyClass  = regexp.MustCompile(`(?m)^\s*class\s+\w+`)
+	rePyDef    = regexp.MustCompile(`(?m)^\s*(async\s+)?def\s+\w+`)
+	rePyImport = regexp.MustCompile(`(?m)^\s*(?:import\s+\w|from\s+[\w.]+\s+import\b)`)
+	reGoFunc   = regexp.MustCompile(`(?m)^func\s+`)
+	reGoType   = regexp.MustCompile(`(?m)^type\s+\w+`)
+	reGoImport = regexp.MustCompile(`(?m)^import\s+`)
 )
 
+// notMethod lists the words that stand in front of a parenthesis and a brace like a method does.
+var notMethod = map[string]bool{"if": true, "for": true, "while": true, "switch": true, "catch": true, "with": true, "function": true}
+
+// countFunctions counts the functions of JavaScript or TypeScript code.
+func countFunctions(s string) (n int) {
+	for _, m := range reFunction.FindAllStringSubmatch(s, -1) {
+		if m[1] == "" && !notMethod[m[2]] {
+			n++
+		}
+	}
+	return n
+}
+
+// SmartSummary says in two lines what is in a source file. The counts are estimates.
 func SmartSummary(source, lang string) string {
-	clean := util.StripAnsi(source)
-	lineCount := len(strings.Split(strings.TrimSuffix(clean, "\n"), "\n"))
+	clean := FilterCode(source, lang, config.FilterMinimal)
+	lineCount := len(strings.Split(strings.TrimSuffix(source, "\n"), "\n"))
 
 	switch {
 	case lang == "tsx" || lang == "jsx":
-		props := count(clean, reTsxProps)
-		hooks := count(clean, reHooks)
-		isComponent := reComponent.MatchString(clean) || reReturnJSX.MatchString(clean)
-		renders := "JSX content"
-		if isComponent {
-			renders = "a component"
-		}
-		return fmt.Sprintf("React component: %d props, %d hooks, renders %s\n%d lines total", props, hooks, renders, lineCount)
+		return fmt.Sprintf("React file: %d exports, %d hooks, %d imports\n%d functions, %d lines",
+			count(clean, reExport), count(clean, reHooks), count(clean, reImport), countFunctions(clean), lineCount)
 
 	case lang == "ts" || lang == "js":
 		classes := count(clean, reClass)
 		interfaces := count(clean, reInterface)
 		exports := count(clean, reExport)
-		functions := count(clean, reFunction)
+		functions := countFunctions(clean)
 		asyncFns := count(clean, reAsync)
-		imports := count(clean, reImportLine)
+		imports := count(clean, reImport)
 		if classes > 0 {
 			return fmt.Sprintf("Module with %d classes, %d interfaces, %d imports\n%d functions (%d async), %d lines", classes, interfaces, imports, functions, asyncFns, lineCount)
 		}
@@ -88,7 +97,7 @@ func SmartSummary(source, lang string) string {
 		if name == "" {
 			name = "text"
 		}
-		return fmt.Sprintf("%s file: %d lines, %d bytes", name, lineCount, len(clean))
+		return fmt.Sprintf("%s file: %d lines, %d bytes", name, lineCount, len(source))
 	}
 }
 
@@ -97,15 +106,58 @@ func count(s string, re *regexp.Regexp) int { return len(re.FindAllString(s, -1)
 var (
 	timeRe = regexp.MustCompile(`\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|` +
 		`\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2}(?: [+-]\d{4})?|\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
-	hexRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{8,}\b`)
+	uuidRestRe = regexp.MustCompile(`(?i)^(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
 )
 
-// withoutID replaces an ID by the same text for all of them. A word or a number alone is none.
-func withoutID(s string) string {
-	if strings.ContainsAny(s, "0123456789") && strings.ContainsAny(strings.ToLower(s), "abcdef") {
-		return "<ID>"
+// withoutTimes replaces the times in a line by the same text for all of them. Each of them has
+// a part like 10:11:12, and looking for that first is much faster than the expression.
+func withoutTimes(line string) string {
+	digits := func(i int) bool { return line[i] >= '0' && line[i] <= '9' && line[i+1] >= '0' && line[i+1] <= '9' }
+	for i := 2; i+5 < len(line); i++ {
+		if line[i] == ':' && line[i+3] == ':' && digits(i-2) && digits(i+1) && digits(i+4) {
+			return timeRe.ReplaceAllString(line, "<TIME>")
+		}
 	}
-	return s
+	return line
+}
+
+// withoutIDs replaces the hashes and UUIDs in a line by the same text for all of them. A word or
+// a number alone is none.
+func withoutIDs(line string) string {
+	var out strings.Builder
+	done := 0
+	for i := 0; i < len(line); i++ {
+		start, digits, letters, others := i, 0, 0, 0
+		for ; i < len(line); i++ {
+			c := line[i]
+			if c >= '0' && c <= '9' {
+				digits++
+			} else if c |= 0x20; c >= 'a' && c <= 'f' {
+				letters++
+			} else if c >= 'g' && c <= 'z' || line[i] == '_' {
+				others++
+			} else {
+				break
+			}
+		}
+		if others > 0 || i-start < 8 {
+			continue
+		}
+		if i-start == 8 {
+			rest := uuidRestRe.FindString(line[i:])
+			digits += strings.IndexAny(rest, "0123456789") + 1
+			letters += strings.IndexAny(rest, "abcdefABCDEF") + 1
+			i += len(rest)
+		}
+		if digits > 0 && letters > 0 {
+			out.WriteString(line[done:start] + "<ID>")
+			done = i
+		}
+	}
+	if done == 0 {
+		return line
+	}
+	return out.String() + line[done:]
 }
 
 // DeduplicateLines shows each line of a log once. Of lines that differ only in their time or ID
@@ -117,7 +169,7 @@ func DeduplicateLines(raw string) string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		key := hexRe.ReplaceAllStringFunc(timeRe.ReplaceAllString(line, "<TIME>"), withoutID)
+		key := withoutIDs(withoutTimes(line))
 		lines, keys = append(lines, line), append(keys, key)
 		count[key]++
 	}
