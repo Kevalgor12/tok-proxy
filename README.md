@@ -260,7 +260,7 @@ You don't have to type any of these for everyday use. Three are worth knowing.
 |---|---|
 | `tok gain` | How many tokens tok saved, and what they are worth |
 | `tok show` | The last full output that tok shortened |
-| `tok doctor` | A check of the binary, your PATH, the data files, the config, and the setup in every AI tool it finds, with what to fix if anything is off |
+| `tok doctor` | Whether everything is set up right, and what to fix if not |
 
 The complete lists are below, and in `tok --help`.
 
