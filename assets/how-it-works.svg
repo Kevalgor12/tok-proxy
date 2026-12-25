@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" role="img" aria-labelledby="t d">
+<title id="t">How tok works</title>
+<desc id="d">The assistant wants to run git status. The hook puts tok in front. Your machine runs the real command. tok drops the noise. The assistant reads the short version.</desc>
+<style>
+text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Arial,sans-serif;text-anchor:middle}
+.name{font-size:21px;font-weight:700;fill:#fff}
+.what{font-size:15px;fill:#b9c1ee}
+.code{font:15px ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;fill:#ffd60a}
+.cut{fill:#8f9ae0;text-decoration:line-through}
+.go{animation:go 7s cubic-bezier(.6,0,.4,1) infinite}
+@keyframes go{0%,6%{transform:translateX(0)}22%,28%{transform:translateX(200px)}44%,50%{transform:translateX(400px)}66%,72%{transform:translateX(600px)}90%,100%{transform:translateX(800px)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<rect width="1000" height="300" rx="22" fill="#0c1238"/>
+<path d="M100 148H500" stroke="#3d56ff" stroke-width="8"/>
+<path d="M500 144C540 144 540 126 570 126H640C668 126 668 144 700 144V152C668 152 668 170 640 170H570C540 170 540 152 500 152Z" fill="#3d56ff"/>
+<path d="M700 148H900" stroke="#3d56ff" stroke-width="8"/>
+<text x="605" y="153" style="font-size:14px;font-weight:700;fill:#fff">full output</text>
+<circle cx="100" cy="148" r="17" fill="#0c1238" stroke="#fff" stroke-width="5"/><circle cx="300" cy="148" r="17" fill="#0c1238" stroke="#fff" stroke-width="5"/><circle cx="500" cy="148" r="17" fill="#0c1238" stroke="#fff" stroke-width="5"/><circle cx="700" cy="148" r="17" fill="#0c1238" stroke="#fff" stroke-width="5"/><circle cx="900" cy="148" r="17" fill="#0c1238" stroke="#fff" stroke-width="5"/>
+<g class="go"><circle cx="100" cy="148" r="11" fill="#ffd60a"/><circle cx="100" cy="148" r="4.5" fill="#0c1238"/></g>
+<text class="name" x="100" y="84">Assistant</text><text class="code" x="100" y="111">git status</text><text class="what" x="100" y="212">wants to run a command</text>
+<text class="name" x="300" y="84">Hook</text><text class="code" x="300" y="111">tok git status</text><text class="what" x="300" y="212">puts tok in front</text>
+<text class="name" x="500" y="84">Your machine</text><text class="code" x="500" y="111">git status</text><text class="what" x="500" y="212">runs the real command</text>
+<text class="name" x="700" y="84">tok</text><text class="code cut" x="700" y="111">(use "git add"...)</text><text class="what" x="700" y="212">drops the noise</text>
+<text class="name" x="900" y="84">Assistant</text><text class="code" x="900" y="111">M src/app.ts</text><text class="what" x="900" y="212">reads the short version</text>
+<text class="what" x="500" y="262" style="fill:#fff;font-size:17px">Same command, same exit code. Only the text the model reads is shorter.</text>
+</svg>
