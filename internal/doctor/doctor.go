@@ -3,7 +3,6 @@
 package doctor
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/constants"
 	"github.com/Kevalgor12/tok-proxy/internal/hook"
+	"github.com/Kevalgor12/tok-proxy/internal/install"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
@@ -27,21 +27,20 @@ type check struct {
 	fix    string
 }
 
-// RunDoctor is the end-to-end health check: runtime, PATH, the local store, config, cache,
-// and a live in-process probe through the Claude hook exactly as the AI tool would trigger it.
+// RunDoctor checks everything tok needs: the program and PATH, its data and config, and its
+// setup in every AI tool on this computer.
 func RunDoctor(s *store.Store, cfg config.Config) string {
 	var checks []check
-	checks = append(checks, checkRuntime())
+	checks = append(checks, checkProgram())
 	checks = append(checks, checkBash())
 	checks = append(checks, checkTokOnPath()...)
-	checks = append(checks, checkDatabase(s))
+	checks = append(checks, checkData(s))
 	checks = append(checks, checkConfig(cfg))
 	checks = append(checks, checkCache(s, cfg))
 	if c, ok := checkHookDebug(); ok {
 		checks = append(checks, c)
 	}
-	checks = append(checks, checkClaudeHook()...)
-	checks = append(checks, checkCursorHook())
+	checks = append(checks, checkTools()...)
 
 	fails, warns := 0, 0
 	for _, c := range checks {
@@ -79,12 +78,8 @@ func RunDoctor(s *store.Store, cfg config.Config) string {
 	return strings.Join(lines, "\n")
 }
 
-func checkRuntime() check {
-	return check{
-		level:  "ok",
-		label:  "tok runtime",
-		detail: fmt.Sprintf("tok v%s (self-contained Go binary - the Claude hook needs no node)", constants.Version),
-	}
+func checkProgram() check {
+	return check{"ok", "Program", hook.ResolveTokInvocation() + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")", ""}
 }
 
 var bashVersionRe = regexp.MustCompile(`version\s+([\d.]+)`)
@@ -110,8 +105,8 @@ func checkBash() check {
 		}
 	}
 	return check{"warn", "Bash shell",
-		"bash not found - the `tok hook claude` hook usually runs without it, but Claude Code on Windows may want Git Bash",
-		"install Git for Windows if hooks don't fire after a restart"}
+		"not found. The hooks usually run without it, but Claude Code on Windows may want Git Bash.",
+		"install Git for Windows if the hooks don't run after a restart"}
 }
 
 var pathExtRe = regexp.MustCompile(`(?i)\.(cmd|exe|ps1|bat)$`)
@@ -159,32 +154,27 @@ func checkTokOnPath() []check {
 	return checks
 }
 
-func checkDatabase(s *store.Store) check {
-	c := s.RowCounts()
-	return check{"ok", "Local data store",
-		fmt.Sprintf("%s - %d commands, %d usage rows (JSON/NDJSON, zero native deps)", store.DataDir(), c.Commands, c.AIUsage), ""}
+func checkData(s *store.Store) check {
+	c, err := s.RowCounts()
+	if err != nil {
+		return check{"fail", "Local data", "can't read it: " + err.Error(), "check that you may read the files in " + store.DataDir()}
+	}
+	return check{"ok", "Local data", fmt.Sprintf("%s, %d commands and %d usage rows", store.DataDir(), c.Commands, c.AIUsage), ""}
 }
 
 func checkConfig(cfg config.Config) check {
-	p := config.Path()
-	if !util.FileExists(p) {
-		return check{"ok", "Config", "using built-in defaults (no config file yet - created on first run)", ""}
+	if cfg.Err != nil {
+		return check{"warn", "Config", cfg.Err.Error() + ". tok uses its default instead.", "correct that file, or delete it to get a new one"}
 	}
-	raw, _ := util.ReadFileIfExists(p)
-	var probe any
-	if json.Unmarshal([]byte(raw), &probe) == nil {
-		return check{"ok", "Config", fmt.Sprintf("%s (valid, %d excluded commands)", p, len(cfg.ExcludeCommands)), ""}
-	}
-	return check{"warn", "Config", p + " is not valid JSON - defaults are being used instead",
-		"fix the JSON syntax or delete the file to regenerate defaults"}
+	return check{"ok", "Config", fmt.Sprintf("%s, %d excluded commands", config.Path(), len(cfg.ExcludeCommands)), ""}
 }
 
 func checkCache(s *store.Store, cfg config.Config) check {
 	if !cfg.Cache.Enabled {
-		return check{"ok", "Output cache", "disabled in config", ""}
+		return check{"ok", "Output cache", "turned off in the config", ""}
 	}
 	st := s.CacheStats()
-	return check{"ok", "Output cache", fmt.Sprintf("enabled - %d entries, %d hits served as markers", st.Entries, st.Hits), ""}
+	return check{"ok", "Output cache", fmt.Sprintf("on, %d entries, %d repeats answered with a marker", st.Entries, st.Hits), ""}
 }
 
 // checkHookDebug warns while hook tracing is switched on: it writes a line to hook.log on
@@ -204,53 +194,47 @@ func checkHookDebug() (check, bool) {
 		"delete " + flag + " to turn it off"}, true
 }
 
-func checkClaudeHook() []check {
-	if !util.FileExists(filepath.Join(home(), ".claude")) {
-		return []check{{"ok", "Claude Code", "not detected on this system (skipped)", ""}}
-	}
-	registered := hook.ReadRegisteredClaudeCommand()
-	var out []check
-	if registered != "" {
-		out = append(out, check{"ok", "Claude Code hook", "registered in settings.json: `" + registered + "`", ""})
-	} else {
-		out = append(out, check{"fail", "Claude Code hook",
-			"Claude Code is present but the tok hook is NOT registered (it will never fire)", "tok init --claude"})
-	}
-	if registered != "" && hook.ReadRegisteredSessionStartCommand() == "" {
-		out = append(out, check{"warn", "Claude Code session hook",
-			"not registered, so cache markers can point at output lost to compaction or a new session", "tok init --claude"})
-	}
-	if registered != "" {
-		pass, rewrite, reason := hook.ProbeClaudeHook()
-		if pass {
-			out = append(out, check{"ok", "Claude Code hook logic", `rewrites "git status" → "` + rewrite + `"`, ""})
-		} else {
-			out = append(out, check{"fail", "Claude Code hook logic", "hook did not produce a valid rewrite: " + reason, "tok hook-test  for details"})
+// checkTools reports how tok is set up in each AI tool on this computer.
+func checkTools() (checks []check) {
+	for _, t := range install.Statuses() {
+		fix := "tok init --" + t.Flag
+		switch {
+		case filepath.IsAbs(hook.Program(t.Command)) && !util.FileExists(hook.Program(t.Command)):
+			checks = append(checks, check{"fail", t.Tool, "its hook runs " + hook.Program(t.Command) + ", which isn't there", fix})
+		case t.Mode != "":
+			checks = append(checks, check{"ok", t.Tool, t.Mode + ", set up in " + tildify(t.Path), ""})
+		case t.Err != nil:
+			checks = append(checks, check{"fail", t.Tool, "unknown, since tok can't read its settings: " + t.Err.Error(), "correct that file"})
+		case t.Found:
+			checks = append(checks, check{"warn", t.Tool, "found, but tok is not set up in it", fix})
 		}
-		if dir, err := os.Getwd(); err == nil {
-			if err := hook.RulesError(dir); err != nil {
-				out = append(out, check{"fail", "Permission rules",
-					"unknown, so tok leaves every command here alone: " + err.Error(), "correct those settings, or ask your administrator"})
-			}
+		if t.Flag == "claude" && t.Mode != "" {
+			checks = append(checks, checkClaudeHook(fix)...)
 		}
 	}
-	return out
+	if len(checks) == 0 {
+		checks = []check{{"warn", "AI tools", "none found on this computer", "tok init with the name of your tool, such as tok init --claude"}}
+	}
+	return checks
 }
 
-// checkCursorHook reports Cursor's integration. Cursor honors the shared Claude Code hook
-// (~/.claude/settings.json) and applies its updatedInput rewrite, so tok intercepts transparently;
-// --enforce instead installs a native deny-and-retry guard in ~/.cursor/hooks.json.
-func checkCursorHook() check {
-	if !util.FileExists(filepath.Join(home(), ".cursor")) {
-		return check{"ok", "Cursor", "not detected on this system (skipped)", ""}
+func checkClaudeHook(fix string) (checks []check) {
+	if found, err := hook.ReadRegistered(util.ClaudeDir()); err == nil && found.SessionStart == "" {
+		checks = append(checks, check{"warn", "Claude Code session hook",
+			"missing, so a cache marker can point at output from another session or from before a compaction", fix})
 	}
-	if hook.ReadRegisteredClaudeCommand() != "" {
-		return check{"ok", "Cursor", "transparent via Claude-compat hook (~/.claude/settings.json)", ""}
+	if pass, rewrite, reason := hook.ProbeClaudeHook(); pass {
+		checks = append(checks, check{"ok", "Claude Code hook logic", `rewrites "git status" as "` + rewrite + `"`, ""})
+	} else {
+		checks = append(checks, check{"fail", "Claude Code hook logic", reason, "tok hook-test shows the details"})
 	}
-	if c, ok := util.ReadFileIfExists(filepath.Join(home(), ".cursor", "hooks.json")); ok && strings.Contains(c, "hook cursor") {
-		return check{"ok", "Cursor", "enforce guard (~/.cursor/hooks.json)", ""}
+	if dir, err := os.Getwd(); err == nil {
+		if err := hook.RulesError(dir); err != nil {
+			checks = append(checks, check{"fail", "Permission rules",
+				"unknown, so tok leaves every command here alone: " + err.Error(), "correct those settings, or ask your administrator"})
+		}
 	}
-	return check{"warn", "Cursor", "Cursor present but tok hook not installed", "tok init --cursor"}
+	return checks
 }
 
 func home() string {

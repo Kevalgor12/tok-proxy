@@ -7,65 +7,105 @@ import (
 	"testing"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
+	"github.com/Kevalgor12/tok-proxy/internal/constants"
+	"github.com/Kevalgor12/tok-proxy/internal/install"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
 )
 
-func TestHookTest(t *testing.T) {
-	out, code := RunHookTest("")
-	if code != 0 || !strings.Contains(out, "0 failed") {
-		t.Errorf("hooktest code=%d out=%q", code, out)
+// sandbox gives the test a home folder of its own with Claude Code in it, and returns the path
+// of its settings.
+func sandbox(t *testing.T) (settings string) {
+	home := t.TempDir()
+	for name, value := range map[string]string{
+		"HOME": home, "USERPROFILE": home, "APPDATA": filepath.Join(home, "AppData"),
+		"TOK_HOME": t.TempDir(), "CLAUDE_CONFIG_DIR": "",
+	} {
+		t.Setenv(name, value)
 	}
-	for _, want := range []string{"PASS  rewrites bare git status", "PASS  leaves cd alone", "PASS  no-op when already prefixed with tok"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("hooktest missing %q in %q", want, out)
+	settings = filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return settings
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func has(t *testing.T, name, out string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("%s lacks %q:\n%s", name, w, out)
 		}
 	}
 }
 
-func TestDoctorAndVerify(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("USERPROFILE", tempHome)
-	t.Setenv("HOME", tempHome)
-	t.Setenv("APPDATA", filepath.Join(tempHome, "AppData", "Roaming"))
-	t.Setenv("TOK_HOME", t.TempDir())
-
-	claudeDir := filepath.Join(tempHome, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	settings := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/abs/tok hook claude"}]}]}}`
-	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(settings), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	s := store.Open()
-	cfg := config.Defaults()
-
-	doc := RunDoctor(s, cfg)
-	for _, want := range []string{"tok doctor", "Claude Code hook", "registered in settings.json", `rewrites "git status"`} {
-		if !strings.Contains(doc, want) {
-			t.Errorf("doctor missing %q in %q", want, doc)
+func hasNot(t *testing.T, name, out string, bad ...string) {
+	t.Helper()
+	for _, b := range bad {
+		if strings.Contains(out, b) {
+			t.Errorf("%s has %q:\n%s", name, b, out)
 		}
 	}
+}
 
-	if !strings.Contains(doc, "WARN  Claude Code session hook") {
-		t.Errorf("doctor should flag the missing session hook:\n%s", doc)
+func TestHookTest(t *testing.T) {
+	settings := sandbox(t)
+	out, code := RunHookTest()
+	if code != 0 {
+		t.Errorf("exit code %d", code)
 	}
-	if strings.Contains(doc, "Hook debug log") {
-		t.Errorf("no debug warning expected without the flag file:\n%s", doc)
-	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("TOK_HOME"), "hook-debug"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if doc := RunDoctor(s, cfg); !strings.Contains(doc, "WARN  Hook debug log") || !strings.Contains(doc, "hook-debug to turn it off") {
-		t.Errorf("doctor should warn while hook tracing is on:\n%s", doc)
-	}
+	has(t, "hook-test", out, "0 failed", "PASS  rewrites bare git status", "PASS  leaves cd alone",
+		"PASS  no-op when already prefixed with tok", "Claude Code doesn't run the hook", "tok init --claude")
 
-	ver := RunVerify(s)
-	if !strings.Contains(ver, "Hook status") || !strings.Contains(ver, "Claude Code") || !strings.Contains(ver, "Probe:   PASS") {
-		t.Errorf("verify = %q", ver)
+	write(t, settings, "{,}")
+	out, _ = RunHookTest()
+	has(t, "hook-test", out, "Can't tell whether Claude Code runs the hook", "line 1 is not valid JSON")
+
+	write(t, settings, "\xef\xbb\xbf"+`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/my apps/tok\" hook claude"}]}]}}`)
+	out, _ = RunHookTest()
+	has(t, "hook-test", out, `Testing hook: "/my apps/tok" hook claude`, "Claude Code runs the hook, as listed in")
+}
+
+func TestDoctorAndVerify(t *testing.T) {
+	settings := sandbox(t)
+	s := store.Open()
+	doctor := func() string { return RunDoctor(s, config.Load()) }
+
+	has(t, "doctor before init", doctor(), "WARN  Claude Code\n", "tok is not set up in it", "tok init --claude")
+	has(t, "verify before init", RunVerify(s), "Claude Code     not set up, run: tok init --claude", "Cursor          not found", "Not set up yet, run: tok init")
+
+	if out, code := install.RunInit(s, install.InitOptions{}); code != 0 {
+		t.Fatalf("init:\n%s", out)
 	}
-	if !strings.Contains(ver, "session hook missing") {
-		t.Errorf("verify should note the missing session hook:\n%s", ver)
-	}
+	out := doctor()
+	has(t, "doctor", out, "tok doctor - v"+constants.Version, "OK    Claude Code\n", "automatic, set up in ~", `rewrites "git status"`)
+	hasNot(t, "doctor", out, "FAIL", "Hook debug log", "session hook", "Cursor")
+	out = RunVerify(s)
+	has(t, "verify", out, "OK    Claude Code     automatic  ~", "probe passed", "Set up by this version of tok")
+	hasNot(t, "verify", out, "WARN", "FAIL")
+
+	// The session hook is missing, and the program of the other hook is gone.
+	write(t, settings, `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"`+filepath.ToSlash(filepath.Join(t.TempDir(), "tok"))+`\" hook claude"}]}]}}`)
+	s.SetMeta("hook_version", "0.1.0")
+	has(t, "doctor", doctor(), "FAIL  Claude Code\n", "which isn't there", "WARN  Claude Code session hook")
+	has(t, "verify", RunVerify(s), "WARN: session hook missing", "WARN: set up by tok v0.1.0")
+
+	write(t, settings, `{"hooks": {},}`)
+	has(t, "doctor", doctor(), "FAIL  Claude Code\n", "tok can't read its settings", "line 1 is not valid JSON", "correct that file")
+	has(t, "verify", RunVerify(s), "FAIL  Claude Code     unknown: ", "line 1 is not valid JSON")
+}
+
+func TestDoctorChecksTheData(t *testing.T) {
+	sandbox(t)
+	s := store.Open()
+	write(t, filepath.Join(os.Getenv("TOK_HOME"), "hook-debug"), "")
+	write(t, config.Path(), `{"cache": {"ttlMinutes": "9"}}`)
+	has(t, "doctor", RunDoctor(s, config.Load()), "WARN  Hook debug log", "hook-debug to turn it off",
+		"WARN  Config", `"cache.ttlMinutes" has the wrong type (string)`, "3 warnings")
 }

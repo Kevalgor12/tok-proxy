@@ -2,8 +2,6 @@ package analytics
 
 import (
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
@@ -18,13 +16,7 @@ type EconArgs struct {
 	Export  string // "json" | "csv"
 }
 
-type periodStats struct {
-	in, out, cw, cr int
-	cost            float64
-	saved           int
-}
-
-// RunEcon renders the cost dashboard: what tok's savings are worth against actual AI spend.
+// RunEcon reports what the AI usage cost and what the tokens tok saved are worth.
 func RunEcon(s *store.Store, cfg config.Config, args EconArgs) string {
 	switch {
 	case args.Export == "json":
@@ -37,292 +29,154 @@ func RunEcon(s *store.Store, cfg config.Config, args EconArgs) string {
 		return econPeriodView(s, cfg, "week")
 	case args.Monthly:
 		return econPeriodView(s, cfg, "month")
-	default:
-		return econSummaryView(s, cfg)
 	}
+	return econSummaryView(s, cfg)
 }
 
-// econGetStats sums AI usage plus filter savings within the last sinceDays.
-func econGetStats(s *store.Store, sinceDays int) periodStats {
-	var p periodStats
+// econSum is the AI usage of a period and the bytes tok saved in it.
+type econSum struct {
+	usage usageSum
+	saved int
+}
+
+func (e econSum) savedTokens() int { return e.saved / 4 }
+
+// share is the part of the bill that the savings took off, for a period whose cost is known.
+func (e econSum) share(p price) string {
+	worth := float64(e.savedTokens()) * p.perToken
+	if e.usage.unpriced || e.usage.cost <= 0 || worth <= 0 {
+		return "-"
+	}
+	return util.Percent(worth/(e.usage.cost+worth)*100, 1)
+}
+
+func lastMonth(s *store.Store) (e econSum) {
 	for _, r := range s.ReadAIUsage() {
-		if !util.WithinDays(r.Timestamp, sinceDays) {
-			continue
+		if util.WithinDays(r.Timestamp, 30) {
+			e.usage.add(r)
 		}
-		p.in += r.InputTokens
-		p.out += r.OutputTokens
-		p.cw += r.CacheWriteTokens
-		p.cr += r.CacheReadTokens
-		p.cost += r.CostUSD
 	}
 	for _, r := range s.ReadCommands() {
-		if !util.WithinDays(r.Timestamp, sinceDays) {
-			continue
+		if util.WithinDays(r.Timestamp, 30) {
+			e.saved += r.Net()
 		}
-		p.saved += r.Net()
 	}
-	return p
+	return e
 }
 
-// calcWeightedCpt derives an effective cost-per-token from the real bill, weighting output
-// and cache tokens by their relative price; it falls back to the configured rate when there
-// is no verified cost to divide.
-func calcWeightedCpt(s periodStats, fallbackPer1k float64) (inputCpt float64, estimated bool) {
-	weightedUnits := float64(s.in) + 5.0*float64(s.out) + 1.25*float64(s.cw) + 0.1*float64(s.cr)
-	if s.cost > 0 && weightedUnits > 0 {
-		return s.cost / weightedUnits, false
-	}
-	return fallbackPer1k / 1000, true
+// price is what a token of new input costs.
+type price struct {
+	perToken float64
+	known    bool // worked out from real costs
 }
 
-func priceModel(s periodStats, p config.ModelPricing) float64 {
-	return float64(s.in)/1000*p.InputPer1k +
-		float64(s.out)/1000*p.OutputPer1k +
-		float64(s.cw)/1000*p.CacheWritePer1k +
-		float64(s.cr)/1000*p.CacheReadPer1k
+// inputPrice works the price out from the usage with a known cost, or takes the one in the
+// config. Command output is new input the first time the model reads it.
+func inputPrice(u usageSum, cfg config.Config) price {
+	if u.cost > 0 && u.priced > 0 {
+		return price{u.cost / u.priced, true}
+	}
+	return price{perToken: cfg.TokenPricePer1k / 1000}
+}
+
+func (p price) String() string {
+	text := util.Dollar(p.perToken*1e6) + " per million tokens"
+	if p.known {
+		return text + ", worked out from what your AI usage cost"
+	}
+	return text + ", an assumed price (tokenPricePer1k in config.json)"
 }
 
 func econSummaryView(s *store.Store, cfg config.Config) string {
-	month := econGetStats(s, 30)
-	savedTokens := util.BytesToTokens(month.saved)
-
-	inputCpt, estimated := calcWeightedCpt(month, cfg.TokenPricePer1k)
-	savedValueUsd := float64(savedTokens) * inputCpt
-	withoutTok := month.cost + savedValueUsd
-	savedPctOfBill := 0.0
-	if withoutTok > 0 {
-		savedPctOfBill = savedValueUsd / withoutTok * 100
-	}
-
-	costNote := "(verified)"
-	if estimated {
-		costNote = "(estimated - run tok usage ingest --ccusage for actuals)"
-	}
-
-	lines := []string{
-		"tok economics dashboard",
-		strings.Repeat("═", 63),
-		"",
-		"LAST 30 DAYS",
-		strings.Repeat("─", 63),
-		fmt.Sprintf("AI tokens consumed    %s input  +  %s output", util.Pad(util.FormatNumber(month.in), 11, true), util.FormatNumber(month.out)),
-		fmt.Sprintf("Cache tokens          %s reads  +  %s writes", util.Pad(util.FormatNumber(month.cr), 11, true), util.FormatNumber(month.cw)),
-		fmt.Sprintf("Actual cost %s  %s", util.Pad(costNote, 36, true), util.Dollar(month.cost)),
-		fmt.Sprintf("Effective input CPT                 %s / token", util.Pad(util.Dollar(inputCpt), 7, true)),
-		"",
-		fmt.Sprintf("tok filter savings    %s tokens prevented", util.Pad(util.FormatNumber(savedTokens), 11, true)),
-		fmt.Sprintf("Cost avoided (weighted)             %s", util.Pad(util.Dollar(savedValueUsd), 7, true)),
-		strings.Repeat("─", 63),
-		fmt.Sprintf("Net cost WITH tok                   %s", util.Pad(util.Dollar(month.cost), 7, true)),
-		fmt.Sprintf("Estimated cost WITHOUT tok          %s", util.Pad(util.Dollar(withoutTok), 7, true)),
-		fmt.Sprintf("tok saved you                       %s of your AI bill", util.Pad(util.Percent(savedPctOfBill, 1), 7, true)),
-	}
-
-	// Context window health.
-	info := computeSessionStats(s)
-	lines = append(lines, "", "CONTEXT WINDOW HEALTH", strings.Repeat("─", 63))
-	lines = append(lines, fmt.Sprintf("Avg tokens per session       %s", util.Pad(util.FormatNumber(info.avgTokens), 11, true)))
-	if info.hasLargest {
-		lines = append(lines, fmt.Sprintf("Largest session              %s tokens   (%s)",
-			util.Pad(util.FormatNumber(info.largestTokens), 11, true), info.largestDay))
-	}
-	warn := "✓ comfortable"
-	if info.over100k > 0 {
-		warn = "⚠ approaching limit"
-	}
-	lines = append(lines, fmt.Sprintf("Sessions > 100K tokens       %s          %s", util.Pad(strconv.Itoa(info.over100k), 11, true), warn))
-	cacheHit := 0.0
-	if month.cr+month.cw > 0 {
-		cacheHit = float64(month.cr) / float64(month.cr+month.cw) * 100
-	}
-	hitTag := "⚠ low cache reuse"
-	if cacheHit >= 50 {
-		hitTag = "✓ good caching"
-	}
-	lines = append(lines, fmt.Sprintf("Cache hit rate               %s          %s", util.Pad(util.Percent(cacheHit, 1), 11, true), hitTag))
-
-	// Model cost comparison (this session = last day).
-	lines = append(lines, "", "MODEL COST COMPARISON (this session)", strings.Repeat("─", 63))
-	compareModels := []string{"claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"}
-	session := econGetStats(s, 1)
-	if session.in+session.out == 0 {
-		lines = append(lines, "  (no AI usage today to compare)")
+	month := lastMonth(s)
+	u, p := month.usage, inputPrice(month.usage, cfg)
+	row := func(label, value string) string { return fmt.Sprintf("  %-14s %15s", label, value) }
+	lines := []string{"tok economics (last 30 days)", strings.Repeat("═", 58), "AI usage"}
+	if u == (usageSum{}) {
+		lines = append(lines, "  "+noUsage)
 	} else {
-		opusCost := priceModel(session, cfg.ModelPricing["claude-opus-4-5"])
-		for _, m := range compareModels {
-			p, ok := cfg.ModelPricing[m]
-			if !ok {
-				continue
-			}
-			tag := "(actual)"
-			if m != "claude-opus-4-5" {
-				tag = fmt.Sprintf("(estimated at %s pricing)", strings.Split(m, "-")[1])
-			}
-			lines = append(lines, fmt.Sprintf("%s %s   %s", util.Pad(m, 20, false), util.Pad(util.Dollar(priceModel(session, p)), 7, true), tag))
-		}
-		sonnet := priceModel(session, cfg.ModelPricing["claude-sonnet-4-5"])
-		if opusCost > 0 {
-			reduction := (opusCost - sonnet) / opusCost * 100
-			lines = append(lines, fmt.Sprintf("→ Switch to Sonnet → save ~%.0f%% on cost with comparable quality", reduction))
+		lines = append(lines,
+			row("New input", util.FormatNumber(u.input))+" tokens",
+			row("Output", util.FormatNumber(u.output))+" tokens",
+			row("Cache reads", util.FormatNumber(u.cacheRead))+" tokens",
+			row("Cache writes", util.FormatNumber(u.cacheWrite))+" tokens",
+			row("Cost", u.costText()))
+		if u.unpriced {
+			lines = append(lines, "  "+costHint)
 		}
 	}
-
-	return strings.Join(lines, "\n")
-}
-
-type sessionInfo struct {
-	avgTokens     int
-	hasLargest    bool
-	largestDay    string
-	largestTokens int
-	over100k      int
-}
-
-// computeSessionStats groups AI usage by session id, tracking each session's total tokens
-// and earliest day, for the context-window health panel.
-func computeSessionStats(s *store.Store) sessionInfo {
-	type sess struct {
-		tokens int
-		day    string
+	lines = append(lines, "", "Saved by tok",
+		row("Input", util.FormatNumber(month.savedTokens()))+" tokens",
+		row("Worth", util.Dollar(float64(month.savedTokens())*p.perToken)))
+	if share := month.share(p); share != "-" {
+		lines = append(lines, row("Share of bill", share))
 	}
-	bySession := map[string]*sess{}
-	var order []string
+	return strings.Join(append(lines, "", "Saved tokens count "+p.String()+"."), "\n")
+}
+
+func econGroups(s *store.Store, period string) *orderedGroups[econSum] {
+	groups := newGroups[econSum]()
 	for _, r := range s.ReadAIUsage() {
-		day := day10(r.Timestamp)
-		g, ok := bySession[r.SessionID]
-		if !ok {
-			g = &sess{day: day}
-			bySession[r.SessionID] = g
-			order = append(order, r.SessionID)
-		}
-		g.tokens += r.InputTokens + r.OutputTokens
-		if day < g.day {
-			g.day = day
-		}
+		groups.get(periodKey(r.Timestamp, period)).usage.add(r)
 	}
-	if len(order) == 0 {
-		return sessionInfo{}
+	for _, r := range s.ReadCommands() {
+		groups.get(periodKey(r.Timestamp, period)).saved += r.Net()
 	}
-	total := 0
-	largestTokens := bySession[order[0]].tokens
-	largestDay := bySession[order[0]].day
-	over := 0
-	for _, k := range order {
-		g := bySession[k]
-		total += g.tokens
-		if g.tokens > largestTokens {
-			largestTokens = g.tokens
-			largestDay = g.day
-		}
-		if g.tokens > 100000 {
-			over++
-		}
-	}
-	return sessionInfo{
-		avgTokens:     total / len(order),
-		hasLargest:    true,
-		largestDay:    largestDay,
-		largestTokens: largestTokens,
-		over100k:      over,
-	}
+	return groups
 }
 
 func econPeriodView(s *store.Store, cfg config.Config, period string) string {
-	buckets := newGroups[periodStats]()
-	for _, r := range s.ReadAIUsage() {
-		g := buckets.get(periodKey(r.Timestamp, period))
-		g.in += r.InputTokens
-		g.out += r.OutputTokens
-		g.cw += r.CacheWriteTokens
-		g.cr += r.CacheReadTokens
-		g.cost += r.CostUSD
-	}
-	for _, r := range s.ReadCommands() {
-		buckets.get(periodKey(r.Timestamp, period)).saved += r.Net()
-	}
-	entries := buckets.entries()
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].key > entries[j].key })
-
-	lines := []string{
-		"Economics by " + period,
-		strings.Repeat("─", 75),
-		fmt.Sprintf("%s    Cost      Saved$    ROI%%   Tokens(in+out)   Saved tokens", util.Pad(period, 10, false)),
-		strings.Repeat("─", 75),
-	}
-	for _, e := range head(entries, 30) {
-		v := e.val
-		inputCpt, _ := calcWeightedCpt(*v, cfg.TokenPricePer1k)
-		savedTokens := util.BytesToTokens(v.saved)
-		savedUsd := float64(savedTokens) * inputCpt
-		roi := 0.0
-		if v.cost > 0 {
-			roi = savedUsd / v.cost * 100
+	groups := econGroups(s, period)
+	p := inputPrice(sumUsage(s.ReadAIUsage()), cfg)
+	header := fmt.Sprintf("%-10s %10s %10s %7s %16s %14s", period, "Cost", "Saved", "Share", "Tokens in+out", "Saved tokens")
+	rule := strings.Repeat("─", len(header))
+	lines := []string{"Economics by " + period, rule, header, rule}
+	unpriced := false
+	for _, g := range newestFirst(groups) {
+		u := g.val.usage
+		cost := u.costText()
+		if u == (usageSum{}) {
+			cost = "-"
 		}
-		lines = append(lines, fmt.Sprintf("%s  %s %s %s  %s %s",
-			util.Pad(e.key, 10, false),
-			util.Pad(util.Dollar(v.cost), 8, true),
-			util.Pad(util.Dollar(savedUsd), 9, true),
-			util.Pad(util.Percent(roi, 0), 6, true),
-			util.Pad(util.FormatNumber(v.in+v.out), 13, true),
-			util.Pad(util.FormatNumber(savedTokens), 13, true)))
+		unpriced = unpriced || u.unpriced
+		lines = append(lines, fmt.Sprintf("%-10s %10s %10s %7s %16s %14s", g.key, cost,
+			util.Dollar(float64(g.val.savedTokens())*p.perToken), g.val.share(p),
+			util.FormatNumber(u.input+u.output), util.FormatNumber(g.val.savedTokens())))
+	}
+	lines = append(lines, "", "Saved tokens count "+p.String()+".")
+	if unpriced {
+		lines = append(lines, costHint)
 	}
 	return strings.Join(lines, "\n")
 }
 
 func econExportJSON(s *store.Store, cfg config.Config) string {
-	month := econGetStats(s, 30)
-	savedTokens := util.BytesToTokens(month.saved)
-	inputCpt, estimated := calcWeightedCpt(month, cfg.TokenPricePer1k)
+	month := lastMonth(s)
+	u, p := month.usage, inputPrice(month.usage, cfg)
 	return jsonPretty(map[string]any{
 		"period":              "last_30_days",
-		"input_tokens":        month.in,
-		"output_tokens":       month.out,
-		"cache_write_tokens":  month.cw,
-		"cache_read_tokens":   month.cr,
-		"cost_usd":            month.cost,
+		"input_tokens":        u.input,
+		"output_tokens":       u.output,
+		"cache_write_tokens":  u.cacheWrite,
+		"cache_read_tokens":   u.cacheRead,
+		"cost_usd":            u.cost,
+		"cost_complete":       !u.unpriced,
 		"saved_bytes":         month.saved,
-		"saved_tokens":        savedTokens,
-		"weighted_input_cpt":  inputCpt,
-		"saved_usd_estimated": float64(savedTokens) * inputCpt,
-		"cost_estimated":      estimated,
+		"saved_tokens":        month.savedTokens(),
+		"weighted_input_cpt":  p.perToken,
+		"saved_usd_estimated": float64(month.savedTokens()) * p.perToken,
+		"cost_estimated":      !p.known,
 	})
 }
 
+// econExportCSV has one line for each day with AI usage or savings.
 func econExportCSV(s *store.Store) string {
-	cmdsByDay := newGroups[int]()
-	for _, c := range s.ReadCommands() {
-		*cmdsByDay.get(util.IsoDay(c.Timestamp)) += c.Net()
-	}
-	savedForDay := func(day string) int {
-		if v, ok := cmdsByDay.m[day]; ok {
-			return *v
-		}
-		return 0
-	}
-
-	lines := []string{strings.Join([]string{
-		"timestamp", "day", "week", "month", "model", "source",
-		"input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens",
-		"cost_usd", "saved_bytes_day", "saved_tokens_day",
-	}, ",")}
-	for _, r := range s.ReadAIUsage() {
-		day := util.IsoDay(r.Timestamp)
-		savedB := savedForDay(day)
-		lines = append(lines, strings.Join([]string{
-			r.Timestamp,
-			day,
-			util.IsoWeek(r.Timestamp),
-			util.IsoMonth(r.Timestamp),
-			util.EscapeCsv(r.Model),
-			util.EscapeCsv(r.Source),
-			strconv.Itoa(r.InputTokens),
-			strconv.Itoa(r.OutputTokens),
-			strconv.Itoa(r.CacheWriteTokens),
-			strconv.Itoa(r.CacheReadTokens),
-			jsNumber(r.CostUSD),
-			strconv.Itoa(savedB),
-			strconv.Itoa(util.BytesToTokens(savedB)),
-		}, ","))
+	days := econGroups(s, "day")
+	lines := []string{"day,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,cost_usd,cost_complete,saved_bytes,saved_tokens"}
+	for _, g := range newestFirst(days) {
+		u := g.val.usage
+		lines = append(lines, fmt.Sprintf("%s,%d,%d,%d,%d,%s,%t,%d,%d", g.key, u.input, u.output, u.cacheWrite, u.cacheRead,
+			jsNumber(u.cost), !u.unpriced, g.val.saved, g.val.savedTokens()))
 	}
 	return strings.Join(lines, "\n")
 }

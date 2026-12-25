@@ -6,7 +6,9 @@ package hook
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
+	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
@@ -50,7 +53,7 @@ const hookLogMaxBytes = 1 << 20
 func appendDebugLine(dir, line string) {
 	path := filepath.Join(dir, "hook.log")
 	util.RotateIfLarge(path, hookLogMaxBytes)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
@@ -131,9 +134,9 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 
 	// A subagent starts with a fresh context and has not seen what earlier commands printed,
 	// so its commands skip the output cache.
-	outcome := registry.Rewrite(command, registry.Options{NoCache: obj.AgentID != ""})
-	if outcome.Kind != "allow" && outcome.Kind != "ask" {
-		return "", false // none / deny leaves the command untouched
+	rewritten, ok := rewrite(command, registry.Options{Markers: true, NoCache: obj.AgentID != ""})
+	if !ok {
+		return "", false
 	}
 	root, cwd := projectFolders(obj.Cwd)
 	rules, err := load(root)
@@ -164,14 +167,14 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 	for k, v := range obj.ToolInput {
 		toolInput[k] = v
 	}
-	toolInput["command"] = outcome.Rewritten
+	toolInput["command"] = rewritten
 
 	hookSpecificOutput := map[string]any{
 		"hookEventName": "PreToolUse",
 		"updatedInput":  toolInput,
 	}
 	switch {
-	case approve && outcome.Kind == "allow":
+	case approve:
 		hookSpecificOutput["permissionDecision"] = "allow"
 		hookSpecificOutput["permissionDecisionReason"] = "tok rewrite of a command that needs no approval"
 	case cursor:
@@ -184,6 +187,12 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 		return "", false
 	}
 	return out, true
+}
+
+// rewrite is registry.Rewrite for a command that an agent is about to run.
+func rewrite(command string, opts registry.Options) (string, bool) {
+	opts.Unfit = func(program string, args []string) bool { return run.Unfit(nativePath(program), args) }
+	return registry.Rewrite(command, opts)
 }
 
 // marshalNoEscape produces JSON with no HTML escaping and no trailing newline.
@@ -221,42 +230,81 @@ func ClaudeHookCommand() string { return ResolveTokInvocation() + " hook claude"
 // notes compactions, so cache markers never point at output the model no longer has.
 func ClaudeSessionStartCommand() string { return ResolveTokInvocation() + " hook session-start" }
 
-var sessionStartCmdRe = regexp.MustCompile(`\bhook\s+session-start\b`)
+// tokHookRe matches a command that runs a hook of tok, under tok's own name or that of a
+// release file.
+var tokHookRe = regexp.MustCompile(`(?i)(?:^|[\s"'/\\])tok(?:-(?:windows|macos|linux)-\w+)?(?:\.\w+)?["']?\s+hook\s+([a-z-]+)`)
 
-// IsSessionStartCommand reports whether a hook command is tok's SessionStart hook.
-func IsSessionStartCommand(cmd string) bool { return sessionStartCmdRe.MatchString(cmd) }
+// IsTokHook reports whether a hook command is tok's hook of that name, such as "claude". The
+// name alone doesn't tell, since other tools have hooks called the same.
+func IsTokHook(command, name string) bool {
+	m := tokHookRe.FindStringSubmatch(command)
+	return (m != nil && m[1] == name) || command == ResolveTokInvocation()+" hook "+name
+}
 
-// ReadRegisteredSessionStartCommand returns tok's SessionStart hook command from
-// ~/.claude/settings.json, or "" when it isn't registered.
-func ReadRegisteredSessionStartCommand() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+// IsTokCommand reports whether a command runs any hook of tok.
+func IsTokCommand(command string) bool {
+	return tokHookRe.MatchString(command) || oldRewriteRe.MatchString(command) ||
+		strings.HasPrefix(command, ResolveTokInvocation()+" hook ")
+}
+
+// Program returns the program that a hook command starts.
+func Program(command string) string {
+	end := " "
+	if rest, quoted := strings.CutPrefix(command, `"`); quoted {
+		command, end = rest, `"`
 	}
-	raw, ok := util.ReadFileIfExists(filepath.Join(home, ".claude", "settings.json"))
-	if !ok {
-		return ""
+	program, _, _ := strings.Cut(command, end)
+	return program
+}
+
+// oldRewriteRe matches the hook commands of the first versions of tok.
+var oldRewriteRe = regexp.MustCompile(`(?i)tok-rewrite\.sh|(?:^|[\s"'/\\(])tok(?:\.\w+)?["']?\s+rewrite\b`)
+
+// IsClaudeHook reports whether a hook command is tok's PreToolUse hook, in any form that a
+// version of tok has registered.
+func IsClaudeHook(command string) bool {
+	return IsTokHook(command, "claude") || oldRewriteRe.MatchString(command)
+}
+
+// Registered holds the commands of tok's hooks in Claude Code's settings. One that isn't
+// there is empty.
+type Registered struct {
+	PreToolUse, SessionStart string
+}
+
+// ReadRegistered looks for tok's hooks in the settings of the Claude Code folder dir. The
+// error says why they can't be read.
+func ReadRegistered(dir string) (found Registered, err error) {
+	file := filepath.Join(dir, "settings.json")
+	data, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return found, nil
+	}
+	type entries []struct {
+		Hooks []struct{ Command string }
 	}
 	var cfg struct {
-		Hooks struct {
-			SessionStart []struct {
-				Hooks []struct {
-					Command string `json:"command"`
-				} `json:"hooks"`
-			} `json:"SessionStart"`
-		} `json:"hooks"`
+		Hooks struct{ PreToolUse, SessionStart entries }
 	}
-	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return ""
+	if err == nil {
+		err = util.DecodeJSON(data, &cfg)
 	}
-	for _, entry := range cfg.Hooks.SessionStart {
-		for _, h := range entry.Hooks {
-			if IsSessionStartCommand(h.Command) {
-				return h.Command
+	if err != nil {
+		return found, fmt.Errorf("%s: %w", file, err)
+	}
+	first := func(all entries, ours func(string) bool) string {
+		for _, e := range all {
+			for _, h := range e.Hooks {
+				if ours(h.Command) {
+					return h.Command
+				}
 			}
 		}
+		return ""
 	}
-	return ""
+	found.PreToolUse = first(cfg.Hooks.PreToolUse, IsClaudeHook)
+	found.SessionStart = first(cfg.Hooks.SessionStart, func(c string) bool { return IsTokHook(c, "session-start") })
+	return found, nil
 }
 
 func shellPath(p string) string {
@@ -279,41 +327,6 @@ func whichTokPath() string {
 	for _, line := range strings.Split(string(out), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			return line
-		}
-	}
-	return ""
-}
-
-var registeredCmdRe = regexp.MustCompile(`hook\s+claude|tok-rewrite\.sh`)
-
-// ReadRegisteredClaudeCommand returns the registered tok PreToolUse command in
-// ~/.claude/settings.json (command form or tok-rewrite.sh), or "" if none.
-func ReadRegisteredClaudeCommand() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	raw, ok := util.ReadFileIfExists(filepath.Join(home, ".claude", "settings.json"))
-	if !ok {
-		return ""
-	}
-	var cfg struct {
-		Hooks struct {
-			PreToolUse []struct {
-				Hooks []struct {
-					Command string `json:"command"`
-				} `json:"hooks"`
-			} `json:"PreToolUse"`
-		} `json:"hooks"`
-	}
-	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return ""
-	}
-	for _, entry := range cfg.Hooks.PreToolUse {
-		for _, h := range entry.Hooks {
-			if registeredCmdRe.MatchString(h.Command) {
-				return h.Command
-			}
 		}
 	}
 	return ""

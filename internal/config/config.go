@@ -4,11 +4,13 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 
-	"github.com/Kevalgor12/tok-proxy/internal/constants"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
@@ -21,13 +23,6 @@ const (
 	FilterMinimal    FilterLevel = "minimal"
 	FilterAggressive FilterLevel = "aggressive"
 )
-
-type ModelPricing struct {
-	InputPer1k      float64 `json:"inputPer1k"`
-	OutputPer1k     float64 `json:"outputPer1k"`
-	CacheWritePer1k float64 `json:"cacheWritePer1k"`
-	CacheReadPer1k  float64 `json:"cacheReadPer1k"`
-}
 
 // TeeConfig controls when tok saves a command's full output under ~/.tok/tee and points the
 // caller at it. Mode covers failing commands ("failures" saves a failing command's output when
@@ -77,24 +72,26 @@ type CacheConfig struct {
 }
 
 type Config struct {
-	Version           string                  `json:"version"`
-	TokenPricePer1k   float64                 `json:"tokenPricePer1k"`
-	Tee               TeeConfig               `json:"tee"`
-	Filters           FiltersConfig           `json:"filters"`
-	Cache             CacheConfig             `json:"cache"`
-	ExcludeCommands   []string                `json:"excludeCommands"`
-	NoiseDirectories  []string                `json:"noiseDirectories"`
-	ClaudeCodeDataDir string                  `json:"claudeCodeDataDir"`
-	ModelPricing      map[string]ModelPricing `json:"modelPricing"`
+	// TokenPricePer1k is what the reports take 1,000 saved tokens to be worth, in dollars.
+	TokenPricePer1k   float64       `json:"tokenPricePer1k,omitempty"`
+	Tee               TeeConfig     `json:"tee"`
+	Filters           FiltersConfig `json:"filters"`
+	Cache             CacheConfig   `json:"cache"`
+	ExcludeCommands   []string      `json:"excludeCommands"`
+	NoiseDirectories  []string      `json:"noiseDirectories"`
+	ClaudeCodeDataDir string        `json:"claudeCodeDataDir,omitempty"`
+
+	// Err says which part of the config file could not be read.
+	Err error `json:"-"`
 }
 
-// Defaults returns a fresh copy of the built-in configuration (fresh slices/maps, so a caller
-// can't mutate a shared default).
+// Defaults returns a fresh copy of the built-in configuration, so that a caller can't change
+// it for others.
 func Defaults() Config {
-	home, _ := os.UserHomeDir()
 	return Config{
-		Version:         constants.Version,
-		TokenPricePer1k: 0.015,
+		// What Claude Sonnet 5.6 costs for new input. Most tokens cost more over a session,
+		// since each later request reads them again.
+		TokenPricePer1k: 0.002,
 		Tee:             TeeConfig{Enabled: true, Mode: "failures", Truncated: true},
 		Filters: FiltersConfig{
 			MaxOutputLines: 150,
@@ -106,7 +103,7 @@ func Defaults() Config {
 		Cache: CacheConfig{
 			Enabled:        true,
 			MaxEntries:     5000,
-			MaxOutputBytes: 65536,
+			MaxOutputBytes: 16000,
 			TTLMinutes:     30,
 			// Only idempotent, read-only command types are cached; mutating commands
 			// (commit, push, install, build, test) are never served from cache.
@@ -125,43 +122,89 @@ func Defaults() Config {
 			"__pycache__", ".cache", "coverage", ".turbo", "vendor",
 			".svn", ".hg", "out", "tmp", ".tmp",
 		},
-		ClaudeCodeDataDir: filepath.Join(home, ".claude", "projects"),
-		ModelPricing: map[string]ModelPricing{
-			"claude-opus-4-5":   {InputPer1k: 0.015, OutputPer1k: 0.075, CacheWritePer1k: 0.01875, CacheReadPer1k: 0.0015},
-			"claude-sonnet-4-5": {InputPer1k: 0.003, OutputPer1k: 0.015, CacheWritePer1k: 0.00375, CacheReadPer1k: 0.0003},
-			"claude-haiku-4-5":  {InputPer1k: 0.00025, OutputPer1k: 0.00125, CacheWritePer1k: 0.0003, CacheReadPer1k: 0.00003},
-		},
+		ClaudeCodeDataDir: filepath.Join(util.ClaudeDir(), "projects"),
 	}
 }
 
 func Path() string { return filepath.Join(util.ConfigDir(), "config.json") }
 
-// Load builds the effective config: defaults, then config.json merged over them (unmarshaling
-// onto the defaults leaves absent fields untouched - a natural deep merge), then a couple of
-// env overrides. It never fails; a missing or bad file just falls back to defaults.
+// Load returns the defaults with the settings of the config file and the environment on top.
+// A setting that can't be read keeps its default.
 func Load() Config {
 	cfg := Defaults()
-	if raw, ok := util.ReadFileIfExists(Path()); ok {
-		_ = json.Unmarshal([]byte(raw), &cfg)
-	} else {
+	var inFile map[string]any
+	data, err := os.ReadFile(Path())
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		writeDefault()
-	}
-	if v := os.Getenv("TOK_PRICE"); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			cfg.TokenPricePer1k = f
+	case err != nil:
+		cfg.Err = err
+	default:
+		if err := util.DecodeJSON(data, &cfg); err != nil {
+			cfg.Err = fmt.Errorf("%s: %w", Path(), err)
 		}
+		_ = util.DecodeJSON(data, &inFile)
+	}
+	if err := cfg.useDefaultsForBadValues(); err != nil && cfg.Err == nil {
+		cfg.Err = fmt.Errorf("%s: %w", Path(), err)
+	}
+	// Earlier versions wrote these two defaults into every config file.
+	home, _ := os.UserHomeDir()
+	if cfg.ClaudeCodeDataDir == filepath.Join(home, ".claude", "projects") {
+		cfg.ClaudeCodeDataDir = Defaults().ClaudeCodeDataDir
+		if inFile["claudeCodeDataDir"] != nil && cfg.TokenPricePer1k == 0.015 {
+			cfg.TokenPricePer1k = Defaults().TokenPricePer1k
+		}
+	}
+	if price, err := strconv.ParseFloat(os.Getenv("TOK_PRICE"), 64); err == nil && price >= 0 {
+		cfg.TokenPricePer1k = price
 	}
 	if os.Getenv("TOK_ULTRA_COMPACT") == "1" {
 		cfg.Filters.UltraCompact = true
 	}
-	cfg.Version = constants.Version
 	return cfg
 }
 
+// useDefaultsForBadValues replaces the settings whose value tok can't work with, and returns
+// an error that names one of them.
+func (cfg *Config) useDefaultsForBadValues() (err error) {
+	def := Defaults()
+	atLeastOne := func(name string, value *int, def int) {
+		if *value < 1 {
+			err = fmt.Errorf("%s is %d, but must be at least 1", name, *value)
+			*value = def
+		}
+	}
+	f, d := &cfg.Filters, def.Filters
+	atLeastOne("filters.maxOutputLines", &f.MaxOutputLines, d.MaxOutputLines)
+	atLeastOne("filters.git.diffMaxLines", &f.Git.DiffMaxLines, d.Git.DiffMaxLines)
+	atLeastOne("filters.cat.maxLines", &f.Cat.MaxLines, d.Cat.MaxLines)
+	atLeastOne("filters.grep.maxMatches", &f.Grep.MaxMatches, d.Grep.MaxMatches)
+	atLeastOne("filters.ls.maxDepth", &f.Ls.MaxDepth, d.Ls.MaxDepth)
+	atLeastOne("filters.ls.maxEntries", &f.Ls.MaxEntries, d.Ls.MaxEntries)
+	if l := f.Cat.DefaultLevel; l != FilterNone && l != FilterMinimal && l != FilterAggressive {
+		err = fmt.Errorf("filters.cat.defaultLevel is %q, but must be none, minimal, or aggressive", l)
+		f.Cat.DefaultLevel = d.Cat.DefaultLevel
+	}
+	if m := cfg.Tee.Mode; m != "failures" && m != "always" && m != "never" {
+		err = fmt.Errorf("tee.mode is %q, but must be failures, always, or never", m)
+		cfg.Tee.Mode = def.Tee.Mode
+	}
+	if cfg.TokenPricePer1k < 0 {
+		err = fmt.Errorf("tokenPricePer1k is %v, but can't be below 0", cfg.TokenPricePer1k)
+		cfg.TokenPricePer1k = def.TokenPricePer1k
+	}
+	return err
+}
+
+// writeDefault creates a config file for the user to change. It leaves out the price and the
+// data folder, whose defaults can change with a version of tok and with the environment.
 func writeDefault() {
-	util.EnsureDir(util.ConfigDir())
-	if b, err := json.MarshalIndent(Defaults(), "", "  "); err == nil {
-		_ = os.WriteFile(Path(), b, 0o644)
+	cfg := Defaults()
+	cfg.TokenPricePer1k, cfg.ClaudeCodeDataDir = 0, ""
+	if b, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+		util.EnsureDir(util.ConfigDir())
+		_ = os.WriteFile(Path(), append(b, '\n'), 0o600)
 	}
 }
 

@@ -1,14 +1,9 @@
 package analytics
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -18,6 +13,7 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/hook"
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
+	"github.com/Kevalgor12/tok-proxy/internal/transcript"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
@@ -34,7 +30,7 @@ func RunDiscover(s *store.Store, cfg config.Config, args DiscoverArgs) string {
 	if days <= 0 {
 		days = 7
 	}
-	scan := scanTranscripts(cfg.ClaudeCodeDataDir, time.Now().Add(-time.Duration(days)*24*time.Hour))
+	scan := scanTranscripts(cfg.ClaudeCodeDataDir, util.FirstDay(days))
 
 	lines := []string{
 		fmt.Sprintf("tok discover - Bash commands in Claude Code transcripts (last %d %s)", days, plural(days, "day", "days")),
@@ -64,8 +60,8 @@ func discoverTranscriptReport(scan transcriptScan) []string {
 		fmt.Sprintf("  Handled by tok    %s commands   ~%s tokens", util.Pad(util.FormatNumber(scan.handled.runs), 7, true), util.FormatNumber(util.BytesToTokens(scan.handled.bytes))),
 		fmt.Sprintf("  Not handled       %s commands   ~%s tokens", util.Pad(util.FormatNumber(total.runs-scan.handled.runs), 7, true), util.FormatNumber(util.BytesToTokens(total.bytes-scan.handled.bytes))),
 	}
-	if hook.ReadRegisteredClaudeCommand() == "" {
-		lines = append(lines, "", "The Claude Code hook is not installed, so none of these ran through tok. Run: tok init --claude")
+	if found, err := hook.ReadRegistered(util.ClaudeDir()); err == nil && found.PreToolUse == "" {
+		lines = append(lines, "", "tok is not set up in Claude Code, so none of these ran through it. Run: tok init --claude")
 	}
 
 	type row struct {
@@ -104,6 +100,7 @@ var verdictText = map[string]string{
 	"shell":      "pipe or shell syntax",
 	"left-alone": "server or watcher",
 	"no-rule":    "no tok rule",
+	"background": "runs in the background",
 }
 
 type bucket struct{ runs, bytes int }
@@ -114,31 +111,18 @@ type transcriptScan struct {
 	files   int
 	handled bucket
 	missed  map[string]*bucket // "command type\x00verdict" -> totals
+	seen    map[string]bool    // IDs of the Bash calls, which a forked session has as well
 }
 
-// scanTranscripts walks the transcripts changed since the cutoff and totals the output of
-// every Bash command run since then.
+// scanTranscripts goes through the transcripts changed since the cutoff and totals the output
+// of every Bash command run since then.
 func scanTranscripts(root string, since time.Time) transcriptScan {
-	scan := transcriptScan{missed: map[string]*bucket{}}
-	cutoff := util.IsoAt(since)
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // skip unreadable parts, keep walking
+	scan := transcriptScan{missed: map[string]*bucket{}, seen: map[string]bool{}}
+	for _, file := range transcript.Files(root, since) {
+		if scan.read(file, util.IsoAt(since)) {
+			scan.files++
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
-			return nil
-		}
-		if info, err := d.Info(); err != nil || info.ModTime().Before(since) {
-			return nil
-		}
-		if f, err := os.Open(path); err == nil {
-			if scanTranscript(f, cutoff, &scan) {
-				scan.files++
-			}
-			f.Close()
-		}
-		return nil
-	})
+	}
 	return scan
 }
 
@@ -155,7 +139,8 @@ type transcriptItem struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Input struct {
-		Command string `json:"command"`
+		Command    string `json:"command"`
+		Background bool   `json:"run_in_background"`
 	} `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
@@ -186,62 +171,67 @@ func answersPending(line []byte, pending map[string]bool) bool {
 	}
 }
 
-// scanTranscript reads one transcript. It pairs each Bash call with its result, adds the
-// result's size to the call's bucket, and reports whether the file had any Bash call.
-func scanTranscript(r io.Reader, cutoff string, scan *transcriptScan) bool {
+// read goes through one transcript. It pairs each Bash call with its result, adds the result's
+// size to the call's bucket, and reports whether there was any Bash call.
+func (scan *transcriptScan) read(file, cutoff string) (found bool) {
 	type call struct {
 		handled bool
 		key     string
 	}
 	pending := map[string]call{}
 	waiting := map[string]bool{}
-	found := false
-	br := bufio.NewReaderSize(r, 1<<20)
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 && (bytes.Contains(line, bashCallMarker) || (len(waiting) > 0 && answersPending(line, waiting))) {
-			var obj transcriptLine
-			if json.Unmarshal(line, &obj) == nil && (obj.Timestamp == "" || obj.Timestamp >= cutoff) {
-				var items []transcriptItem
-				if json.Unmarshal(obj.Message.Content, &items) == nil {
-					for _, it := range items {
-						switch {
-						case it.Type == "tool_use" && it.Name == "Bash" && it.Input.Command != "":
-							verdict, program := registry.Explain(it.Input.Command)
-							c := call{handled: verdict == "rewritten" || verdict == "tok"}
-							if !c.handled {
-								c.key = commandType(it.Input.Command, program) + "\x00" + verdict
-							}
-							pending[it.ID] = c
-							waiting[it.ID] = true
-							found = true
-						case it.Type == "tool_result":
-							c, ok := pending[it.ToolUseID]
-							if !ok {
-								continue
-							}
-							delete(pending, it.ToolUseID)
-							delete(waiting, it.ToolUseID)
-							size := resultSize(it.Content)
-							if c.handled {
-								scan.handled.add(1, size)
-								continue
-							}
-							b := scan.missed[c.key]
-							if b == nil {
-								b = &bucket{}
-								scan.missed[c.key] = b
-							}
-							b.add(1, size)
-						}
-					}
+	err := transcript.EachLine(file, func(line []byte) {
+		if !bytes.Contains(line, bashCallMarker) && (len(waiting) == 0 || !answersPending(line, waiting)) {
+			return
+		}
+		var obj transcriptLine
+		if json.Unmarshal(line, &obj) != nil || (obj.Timestamp != "" && obj.Timestamp < cutoff) {
+			return
+		}
+		var items []transcriptItem
+		if json.Unmarshal(obj.Message.Content, &items) != nil {
+			return
+		}
+		for _, it := range items {
+			switch {
+			case it.Type == "tool_use" && it.Name == "Bash" && it.Input.Command != "" && !scan.seen[it.ID]:
+				verdict, program := registry.Explain(it.Input.Command)
+				if it.Input.Background && verdict == "rewritten" {
+					verdict = "background" // the hook leaves it alone
 				}
+				c := call{handled: verdict == "rewritten" || verdict == "tok"}
+				if !c.handled {
+					c.key = commandType(it.Input.Command, program) + "\x00" + verdict
+				}
+				pending[it.ID] = c
+				waiting[it.ID] = true
+				scan.seen[it.ID] = true
+				found = true
+			case it.Type == "tool_result":
+				c, ok := pending[it.ToolUseID]
+				if !ok {
+					continue
+				}
+				delete(pending, it.ToolUseID)
+				delete(waiting, it.ToolUseID)
+				size := resultSize(it.Content)
+				if c.handled {
+					scan.handled.add(1, size)
+					continue
+				}
+				b := scan.missed[c.key]
+				if b == nil {
+					b = &bucket{}
+					scan.missed[c.key] = b
+				}
+				b.add(1, size)
 			}
 		}
-		if err != nil {
-			return found
-		}
+	})
+	if err != nil {
+		util.AppendErrorLog("discover", err)
 	}
+	return found
 }
 
 func resultSize(raw json.RawMessage) int {
@@ -284,15 +274,11 @@ func commandType(cmd, program string) string {
 		if registry.ProgramName(strings.Trim(f, `"'`)) != program {
 			continue
 		}
-		next := ""
-		if i+1 < len(fields) {
-			next = fields[i+1]
-		}
-		switch {
-		case subcommandTools[program] && plainWordRe.MatchString(next):
-			return program + " " + next
-		case strings.HasPrefix(program, "python") && next == "-m" && i+2 < len(fields) && plainWordRe.MatchString(fields[i+2]):
+		if strings.HasPrefix(program, "python") && i+2 < len(fields) && fields[i+1] == "-m" && plainWordRe.MatchString(fields[i+2]) {
 			return program + " -m " + fields[i+2]
+		}
+		if words := registry.Words(program, fields[i+1:]); subcommandTools[program] && len(words) > 0 && plainWordRe.MatchString(words[0]) {
+			return program + " " + words[0]
 		}
 		break
 	}

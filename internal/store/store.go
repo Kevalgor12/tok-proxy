@@ -2,7 +2,7 @@
 // just files under ~/.tok:
 //
 //	commands.ndjson   append-only log of filtered-command savings (one JSON per line)
-//	ai_usage.ndjson   append-only log of ingested AI token usage
+//	ai_usage.ndjson   AI token usage, imported or added by hand
 //	meta.json         small key/value bag (versions, timestamps)
 //	cache.json        output-cache index (unchanged-detection metadata, no payloads)
 //	sessions.json     when each agent session was last compacted or cleared
@@ -12,10 +12,14 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +79,16 @@ type CacheRow struct {
 	ShownAt string `json:"shown_at,omitempty"`
 	Session string `json:"session,omitempty"`
 	Streak  int    `json:"streak,omitempty"`
+	// SavedBytes is what the markers saved. Earlier versions didn't record it.
+	SavedBytes int `json:"saved_bytes,omitempty"`
+}
+
+// saved returns what the markers saved, estimated for a row of an earlier version.
+func (r CacheRow) saved() int {
+	if r.SavedBytes == 0 {
+		return r.HitCount * r.FilteredBytes
+	}
+	return r.SavedBytes
 }
 
 type Counts struct {
@@ -97,9 +111,11 @@ type Store struct {
 	sessionsFile string
 
 	// Lazy in-memory caches; nil until first use (nil = not loaded).
-	meta   map[string]string
-	cache  map[string]CacheRow
-	aiKeys map[string]struct{}
+	meta  map[string]string
+	cache map[string]CacheRow
+	// frozen holds the files that exist but could not be read. Writing them back would lose
+	// what is in them.
+	frozen map[string]bool
 }
 
 func newStore(dir string) *Store {
@@ -111,6 +127,7 @@ func newStore(dir string) *Store {
 		metaFile:     filepath.Join(dir, "meta.json"),
 		cacheFile:    filepath.Join(dir, "cache.json"),
 		sessionsFile: filepath.Join(dir, "sessions.json"),
+		frozen:       map[string]bool{},
 	}
 }
 
@@ -137,11 +154,25 @@ func DataDir() string { return util.DataDir() }
 
 // ---- NDJSON event logs -----------------------------------------------------
 
-func readNdjson[T any](file string) []T {
+// readFile reads a file, and nothing from one that doesn't exist. Windows refuses for a moment
+// while another tok replaces the file, so it tries more than once.
+func readFile(file string) ([]byte, error) {
 	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil // missing file = empty log
+	for i := 0; err != nil && !errors.Is(err, fs.ErrNotExist) && i < 10; i++ {
+		time.Sleep(10 * time.Millisecond)
+		data, err = os.ReadFile(file)
 	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		util.AppendErrorLog("store.read", err)
+	}
+	return data, err
+}
+
+func readNdjson[T any](file string) []T {
+	data, _ := readFile(file)
 	var out []T
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -163,7 +194,7 @@ func (s *Store) appendNdjson(file string, row any) {
 		util.AppendErrorLog("store.append", err)
 		return
 	}
-	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		util.AppendErrorLog("store.append", err)
 		return
@@ -174,55 +205,106 @@ func (s *Store) appendNdjson(file string, row any) {
 	}
 }
 
-func (s *Store) ReadCommands() []CommandRow   { return readNdjson[CommandRow](s.commandsFile) }
-func (s *Store) ReadAIUsage() []AIUsageRecord { return readNdjson[AIUsageRecord](s.aiUsageFile) }
-func (s *Store) AppendCommand(row CommandRow) { s.appendNdjson(s.commandsFile, row) }
+func (s *Store) ReadCommands() []CommandRow      { return readNdjson[CommandRow](s.commandsFile) }
+func (s *Store) AppendCommand(row CommandRow)    { s.appendNdjson(s.commandsFile, row) }
+func (s *Store) AppendAIUsage(row AIUsageRecord) { s.appendNdjson(s.aiUsageFile, row) }
 
-// AppendAIUsage dedups on (timestamp, source, model) so repeated ingests don't double-count.
-// Returns true when the row was newly written.
-func (s *Store) AppendAIUsage(row AIUsageRecord) bool {
-	if s.aiKeys == nil {
-		s.aiKeys = make(map[string]struct{})
-		for _, r := range s.ReadAIUsage() {
-			s.aiKeys[aiKey(r)] = struct{}{}
-		}
-	}
-	k := aiKey(row)
-	if _, seen := s.aiKeys[k]; seen {
-		return false
-	}
-	s.aiKeys[k] = struct{}{}
-	s.appendNdjson(s.aiUsageFile, row)
-	return true
+// The sources of AI usage records.
+const (
+	FromClaudeCode = "claude-code"
+	FromCcusage    = "ccusage"
+	FromUser       = "manual"
+)
+
+// CcusageDay comes before the day in the session ID of a record from ccusage.
+const CcusageDay = "ccusage-"
+
+// ReadAIUsage returns the AI usage records. ccusage counts the same tokens as Claude Code's
+// logs and also knows the cost, so on a day that has its records the others are left out.
+func (s *Store) ReadAIUsage() []AIUsageRecord {
+	all := readNdjson[AIUsageRecord](s.aiUsageFile)
+	covered := ccusageDays(all)
+	return slices.DeleteFunc(all, func(r AIUsageRecord) bool {
+		return r.Source == FromClaudeCode && covered[util.LocalDay(r.Timestamp)]
+	})
 }
 
-func aiKey(r AIUsageRecord) string { return r.Timestamp + "|" + r.Source + "|" + r.Model }
+// CcusageDays returns the days that have records from ccusage.
+func (s *Store) CcusageDays() map[string]bool {
+	return ccusageDays(readNdjson[AIUsageRecord](s.aiUsageFile))
+}
 
-func countLines(file string) int {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return 0
+func ccusageDays(all []AIUsageRecord) map[string]bool {
+	days := map[string]bool{}
+	for _, r := range all {
+		if r.Source == FromCcusage {
+			days[strings.TrimPrefix(r.SessionID, CcusageDay)] = true
+		}
 	}
-	n := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) != "" {
+	return days
+}
+
+// ReplaceAIUsage writes rows in the place of the records that old picks, and returns how many
+// of them are new. Lines that tok can't read stay in the file.
+func (s *Store) ReplaceAIUsage(rows []AIUsageRecord, old func(AIUsageRecord) bool) (added int, err error) {
+	data, err := readFile(s.aiUsageFile)
+	if err != nil {
+		return 0, err
+	}
+	id := func(r AIUsageRecord) string {
+		return r.Source + "|" + r.Timestamp + "|" + r.Model
+	}
+	known := map[string]bool{}
+	var out bytes.Buffer
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var r AIUsageRecord
+		if line = bytes.TrimSpace(line); len(line) == 0 {
+			continue
+		}
+		if json.Unmarshal(line, &r) == nil {
+			known[id(r)] = true
+			if old(r) {
+				continue
+			}
+		}
+		out.Write(append(line, '\n'))
+	}
+	for _, r := range rows {
+		line, err := json.Marshal(r)
+		if err != nil {
+			return 0, err
+		}
+		out.Write(append(line, '\n'))
+		if !known[id(r)] {
+			added++
+		}
+	}
+	return added, util.ReplaceFile(s.aiUsageFile, out.Bytes())
+}
+
+func countLines(file string) (n int, err error) {
+	data, err := readFile(file)
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) > 0 {
 			n++
 		}
 	}
-	return n
+	return n, err
 }
 
-func (s *Store) RowCounts() Counts {
-	return Counts{Commands: countLines(s.commandsFile), AIUsage: countLines(s.aiUsageFile)}
+func (s *Store) RowCounts() (c Counts, err error) {
+	if c.Commands, err = countLines(s.commandsFile); err != nil {
+		return c, err
+	}
+	c.AIUsage, err = countLines(s.aiUsageFile)
+	return c, err
 }
 
 // ---- meta ------------------------------------------------------------------
 
 func (s *Store) loadMeta() map[string]string {
 	if s.meta == nil {
-		m := map[string]string{}
-		readJSON(s.metaFile, &m)
-		s.meta = m
+		s.meta, _ = readJSON[string](s, s.metaFile)
 	}
 	return s.meta
 }
@@ -239,33 +321,27 @@ func (s *Store) SetMeta(key, value string) {
 		return
 	}
 	m[key] = value
-	writeJSONAtomic(s.metaFile, m)
+	s.writeJSON(s.metaFile, m)
 }
 
 // ---- output cache index ----------------------------------------------------
 
 func (s *Store) loadCache() map[string]CacheRow {
 	if s.cache == nil {
-		c := map[string]CacheRow{}
-		readJSON(s.cacheFile, &c)
-		s.cache = c
+		s.cache, _ = readJSON[CacheRow](s, s.cacheFile)
 	}
 	return s.cache
 }
 
 func (s *Store) saveCache() {
 	if s.cache != nil {
-		writeJSONAtomic(s.cacheFile, s.cache)
+		s.writeJSON(s.cacheFile, s.cache)
 	}
 }
 
 func (s *Store) GetCacheEntry(key string) (CacheRow, bool) {
 	e, ok := s.loadCache()[key]
 	return e, ok
-}
-
-func (s *Store) UpsertCacheEntry(row CacheRow) {
-	s.SaveCacheEntry(row, 0, "")
 }
 
 // SaveCacheEntry stores a row and writes the cache once. Rows whose output was last shown
@@ -308,7 +384,7 @@ func (s *Store) retireHits(rows []CacheRow) {
 	hits, saved := 0, 0
 	for _, e := range rows {
 		hits += e.HitCount
-		saved += e.HitCount * e.FilteredBytes
+		saved += e.saved()
 	}
 	if hits == 0 {
 		return
@@ -316,7 +392,7 @@ func (s *Store) retireHits(rows []CacheRow) {
 	m := s.loadMeta()
 	m[metaRetiredHits] = strconv.Itoa(s.metaInt(metaRetiredHits) + hits)
 	m[metaRetiredSaved] = strconv.Itoa(s.metaInt(metaRetiredSaved) + saved)
-	writeJSONAtomic(s.metaFile, m)
+	s.writeJSON(s.metaFile, m)
 }
 
 func (s *Store) metaInt(key string) int {
@@ -324,12 +400,14 @@ func (s *Store) metaInt(key string) int {
 	return n
 }
 
-func (s *Store) BumpCacheHit(key, lastSeen string) {
+// BumpCacheHit records that a marker took the place of an output and saved that many bytes.
+func (s *Store) BumpCacheHit(key, lastSeen string, saved int) {
 	c := s.loadCache()
 	e, ok := c[key]
 	if !ok {
 		return
 	}
+	e.SavedBytes = e.saved() + saved
 	e.HitCount++
 	e.Streak++
 	e.LastSeen = lastSeen
@@ -342,33 +420,32 @@ func (s *Store) CacheStats() CacheStatsResult {
 	for _, e := range s.loadCache() {
 		st.Entries++
 		st.Hits += e.HitCount
-		st.SavedBytes += e.HitCount * e.FilteredBytes
+		st.SavedBytes += e.saved()
 	}
 	return st
 }
 
 // RecordSessionReset notes that an agent session's conversation was compacted or cleared,
-// so cache markers stop pointing at output shown before then. The "" entry holds the latest
-// reset of any session, for commands that carry no session tag.
+// so cache markers stop pointing at output shown before then.
 func (s *Store) RecordSessionReset(session string, at time.Time) {
-	m := map[string]string{}
-	readJSON(s.sessionsFile, &m)
+	m, _ := readJSON[string](s, s.sessionsFile)
 	stale := util.IsoAt(at.Add(-7 * 24 * time.Hour))
 	for k, v := range m {
 		if v < stale {
 			delete(m, k)
 		}
 	}
-	ts := util.IsoAt(at)
-	m[session] = ts
-	m[""] = ts
-	writeJSONAtomic(s.sessionsFile, m)
+	m[session] = util.IsoAt(at)
+	s.writeJSON(s.sessionsFile, m)
 }
 
-// SessionReset returns when a session's conversation was last compacted or cleared.
+// SessionReset returns when a session's conversation was last compacted or cleared. When that
+// can't be read, it may have been just now.
 func (s *Store) SessionReset(session string) (string, bool) {
-	m := map[string]string{}
-	readJSON(s.sessionsFile, &m)
+	m, ok := readJSON[string](s, s.sessionsFile)
+	if !ok {
+		return util.NowIso(), true
+	}
 	v, ok := m[session]
 	return v, ok
 }
@@ -400,35 +477,45 @@ func (s *Store) ClearCache() int {
 	if _, ok := m[metaRetiredHits]; ok {
 		delete(m, metaRetiredHits)
 		delete(m, metaRetiredSaved)
-		writeJSONAtomic(s.metaFile, m)
+		s.writeJSON(s.metaFile, m)
 	}
 	return n
 }
 
 // ---- json helpers ----------------------------------------------------------
 
-func readJSON[T any](file string, into *T) {
-	if data, err := os.ReadFile(file); err == nil {
-		_ = json.Unmarshal(data, into)
+// readJSON reads a file that holds one JSON object. It isn't ok when the file exists but can't
+// be read, which Windows refuses for a moment while another tok replaces the file. A file with
+// something else in it counts as empty.
+func readJSON[T any](s *Store, file string) (m map[string]T, ok bool) {
+	data, err := readFile(file)
+	ok = err == nil
+	s.frozen[file] = !ok
+	if json.Unmarshal(data, &m) != nil || m == nil {
+		m = map[string]T{}
 	}
+	return m, ok
 }
 
-// writeJSONAtomic writes to a per-process temp file then renames over the target, so a
+// writeJSON writes to a per-process temp file then renames over the target, so a
 // reader never sees a half-written file and concurrent tok processes don't clobber each
 // other's temp file.
-func writeJSONAtomic(file string, obj any) {
+func (s *Store) writeJSON(file string, obj any) {
+	if s.frozen[file] {
+		return
+	}
 	b, err := json.Marshal(obj)
 	if err != nil {
 		util.AppendErrorLog("store.write", err)
 		return
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", file, os.Getpid())
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		util.AppendErrorLog("store.write", err)
 		_ = os.Remove(tmp)
 		return
 	}
-	if err := os.Rename(tmp, file); err != nil {
+	if err := util.Rename(tmp, file); err != nil {
 		util.AppendErrorLog("store.write", err)
 		_ = os.Remove(tmp)
 	}

@@ -24,7 +24,7 @@ func TestBuildAntigravityHookOutput(t *testing.T) {
 	for cmd, want := range map[string]string{
 		"cd api && npm ci":  `{"overwrite":{"CommandLine":"cd api && tok npm ci"}}`,
 		"rm -rf x && ls -a": `{"overwrite":{"CommandLine":"rm -rf x && tok ls -a"}}`,
-		"ls /etc":           `{"overwrite":{"CommandLine":"tok ls /etc"}}`,
+		"ls /tmp":           `{"overwrite":{"CommandLine":"tok ls /tmp"}}`,
 		// Harmless in bash, but PowerShell and cmd.exe would run x.
 		`grep "a\" ; x ; \"b" .`: `{"overwrite":{"CommandLine":"tok grep \"a\\\" ; x ; \\\"b\" ."}}`,
 		`grep 'a & x' .`:         `{"overwrite":{"CommandLine":"tok grep 'a & x' ."}}`,
@@ -63,5 +63,17 @@ func TestBuildWindsurfGuard(t *testing.T) {
 	}
 	if _, b := BuildWindsurfGuard("not json"); b {
 		t.Error("malformed should not block")
+	}
+}
+
+// A guard doesn't block a command that runs tok already.
+func TestGuardsAcceptWhatTheySuggest(t *testing.T) {
+	for _, cmd := range []string{"tok git diff > a.txt", "(tok git status)", "tok git diff | tail -3"} {
+		if msg, block := BuildWindsurfGuard(`{"tool_info":{"command_line":"` + cmd + `"}}`); block {
+			t.Errorf("Windsurf's guard blocked %q: %s", cmd, msg)
+		}
+		if out := BuildCursorHookOutput(`{"command":"` + cmd + `"}`); strings.Contains(out, "deny") {
+			t.Errorf("Cursor's guard blocked %q: %s", cmd, out)
+		}
 	}
 }

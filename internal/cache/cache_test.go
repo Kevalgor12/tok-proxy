@@ -36,21 +36,46 @@ func TestIsCacheableAndKey(t *testing.T) {
 
 func TestConsult(t *testing.T) {
 	t.Setenv("TOK_HOME", t.TempDir())
-	t.Setenv("TOK_SESSION", "")
+	t.Setenv("TOK_SESSION", "aaaa1111")
 	s := store.Open()
 	cfg := config.Defaults()
 	filtered := strings.Repeat("status line here\n", 40) // ~680 bytes, longer than the marker
 
-	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, 0); d.Hit {
+	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0); d.Hit {
 		t.Error("first consult should miss")
 	}
-	d := Consult(s, cfg, "git status", nil, "/repo", filtered, 0)
+	d := Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0)
 	if !d.Hit || !strings.Contains(d.Output, "unchanged") || d.SavedBytes <= 0 {
 		t.Errorf("second consult should hit with a marker: %+v", d)
 	}
 	// A failing command is never cached.
-	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, 1); d.Hit {
+	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, "", 1); d.Hit {
 		t.Error("failures must not be served from cache")
+	}
+}
+
+// A marker is only right when the model has seen all of the same output before.
+func TestConsultShowsWhatMayBeNew(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	t.Setenv("TOK_SESSION", "aaaa1111")
+	s := store.Open()
+	cfg := config.Defaults()
+	shown := strings.Repeat("status line here\n", 40)
+
+	Consult(s, cfg, "git diff", nil, "/repo", shown, "line 500 is a", 0)
+	if d := Consult(s, cfg, "git diff", nil, "/repo", shown, "line 500 is b", 0); d.Hit {
+		t.Error("a change in the part that tok left out was called unchanged")
+	}
+	long := strings.Repeat("x", maxShown+1)
+	cfg.Cache.MaxOutputBytes = 1 << 20
+	Consult(s, cfg, "git diff", nil, "/long", long, "", 0)
+	if d := Consult(s, cfg, "git diff", nil, "/long", long, "", 0); d.Hit {
+		t.Error("Claude Code may not have shown all of an output this long")
+	}
+	t.Setenv("TOK_SESSION", "") // a caller tok knows nothing about
+	Consult(s, cfg, "git diff", nil, "/repo", shown, "", 0)
+	if d := Consult(s, cfg, "git diff", nil, "/repo", shown, "", 0); d.Hit {
+		t.Error("a marker without a session")
 	}
 }
 
@@ -60,7 +85,7 @@ func TestConsultOnlyPointsAtOutputStillInContext(t *testing.T) {
 	s := store.Open()
 	cfg := config.Defaults()
 	filtered := strings.Repeat("status line here\n", 40)
-	consult := func() Decision { return Consult(s, cfg, "git status", nil, "/repo", filtered, 0) }
+	consult := func() Decision { return Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0) }
 
 	consult()
 	if d := consult(); !d.Hit {
@@ -99,21 +124,21 @@ func TestConsultOnlyPointsAtOutputStillInContext(t *testing.T) {
 
 func TestConsultTTL(t *testing.T) {
 	t.Setenv("TOK_HOME", t.TempDir())
-	t.Setenv("TOK_SESSION", "")
+	t.Setenv("TOK_SESSION", "aaaa1111")
 	s := store.Open()
 	cfg := config.Defaults()
 	filtered := strings.Repeat("status line here\n", 40)
-	key := CacheKey("git status", nil, "/repo", "")
+	key := CacheKey("git status", nil, "/repo", "aaaa1111")
 
-	Consult(s, cfg, "git status", nil, "/repo", filtered, 0)
+	Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0)
 	row, _ := s.GetCacheEntry(key)
 	row.ShownAt = util.IsoAt(time.Now().Add(-time.Duration(cfg.Cache.TTLMinutes+1) * time.Minute))
-	s.UpsertCacheEntry(row)
-	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, 0); d.Hit {
+	s.SaveCacheEntry(row, 0, "")
+	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0); d.Hit {
 		t.Error("output shown longer ago than the TTL must be shown again")
 	}
 	cfg.Cache.TTLMinutes = 0 // no limit
-	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, 0); !d.Hit {
+	if d := Consult(s, cfg, "git status", nil, "/repo", filtered, "", 0); !d.Hit {
 		t.Error("with no TTL the repeat should hit")
 	}
 }
@@ -136,9 +161,6 @@ func TestHandleSessionStart(t *testing.T) {
 	HandleSessionStart(`{"session_id":"abc-123","source":"compact"}`, s)
 	if _, ok := s.SessionReset(tag); !ok {
 		t.Error("compaction should record a reset")
-	}
-	if _, ok := s.SessionReset(""); !ok {
-		t.Error("untagged commands should see the latest reset too")
 	}
 	HandleSessionStart(`not json`, s) // must not panic or write
 }

@@ -267,8 +267,8 @@ func TestHookDecisionBlanketRules(t *testing.T) {
 	c.expect("default", map[string]string{
 		"npm test":                 "allow",
 		"rm x && npm test":         "rewrite",
-		"grep x /etc/passwd":       "rewrite",
-		"A=1 grep x /etc/passwd":   "rewrite",
+		"grep x /tmp/passwd":       "rewrite",
+		"A=1 grep x /tmp/passwd":   "rewrite",
 		"time grep x /etc/passwd":  "leave",
 		"timeout 5 grep x ../file": "rewrite",
 		// With options, the word after timeout isn't the program.
@@ -312,7 +312,7 @@ func TestHookDecisionAllowRules(t *testing.T) {
 		"FOO=1 go test ./...":         "rewrite",
 		// Claude Code checks more than the rules for these.
 		"rm -rf x && go test ./...":         "rewrite",
-		"grep x /etc/passwd":                "rewrite",
+		"grep x /tmp/passwd":                "rewrite",
 		"cd /etc && go test ./...":          "rewrite",
 		"cd src && git status":              "rewrite",
 		"cd a && cd b && go test ./...":     "rewrite",
@@ -340,6 +340,27 @@ func TestHookDecisionTokRules(t *testing.T) {
 			"npm install":               "rewrite",
 			"npm test && rm -rf ../old": "rewrite",
 		})
+	}
+}
+
+// A subagent's command that starts with tok gets --no-cache, after which a rule for it no longer
+// matches.
+func TestHookDecisionTokInSubagents(t *testing.T) {
+	c := newClaudeSettings(t)
+	c.write(filepath.Join(c.user, "settings.json"), permissions("allow", "Bash(tok git push:*)", "Bash(npm test:*)", "Bash(tok proxy:*)"))
+	for cmd, want := range map[string]string{
+		"tok git push origin main": "allow", "tok npm test": "rewrite", "tok git status": "rewrite", "tok -u git push": "rewrite",
+		"tok proxy rm x": "rewrite", "tok init": "rewrite",
+	} {
+		in, _ := json.Marshal(map[string]any{"tool_name": "Bash", "agent_id": "a", "tool_input": map[string]any{"command": cmd}, "cwd": c.project, "permission_mode": "default"})
+		out, _ := BuildClaudeHookOutput(string(in))
+		got := "rewrite"
+		if strings.Contains(out, `"permissionDecision":"allow"`) {
+			got = "allow"
+		}
+		if got != want || !strings.Contains(out, "tok --no-cache ") {
+			t.Errorf("%s: %s, want %s: %s", cmd, got, want, out)
+		}
 	}
 }
 

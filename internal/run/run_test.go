@@ -2,6 +2,7 @@ package run
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
+	"github.com/Kevalgor12/tok-proxy/internal/store"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
@@ -26,8 +28,30 @@ func TestRunEcho(t *testing.T) {
 
 func TestRunUnknownIsNonZero(t *testing.T) {
 	t.Setenv("TOK_HOME", t.TempDir())
-	if r := Run("tok-nonexistent-cmd-xyz", nil); r.ExitCode == 0 {
-		t.Error("unknown command should exit non-zero")
+	const name = "tok-nonexistent-cmd-xyz"
+	if missing(name) {
+		t.Error("missing before it was tried")
+	}
+	if r := Run(name, nil); r.ExitCode != 127 || !strings.Contains(r.Stderr, "command not found: "+name) {
+		t.Errorf("exit %d, stderr %q", r.ExitCode, r.Stderr)
+	}
+	if !missing(name) {
+		t.Error("tok did not remember that it can't find the program")
+	}
+	// A whole command in quotes may hold a password.
+	if Run("mysql -psecret shop", nil); missing("mysql -psecret shop") {
+		t.Error("tok recorded a whole command")
+	}
+	// It counts again once it is there, or after a week.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Open()
+	s.SetMeta("missing:"+exe, util.NowIso())
+	s.SetMeta("missing:"+name, util.IsoAt(time.Now().Add(-missingFor-time.Hour)))
+	if missing(exe) || missing(name) {
+		t.Errorf("still missing: %v, %v", missing(exe), missing(name))
 	}
 }
 
@@ -78,6 +102,27 @@ func TestMaybeTee(t *testing.T) {
 	}
 	if _, code := ShowTee(99, false); code == 0 {
 		t.Error("a missing entry should fail")
+	}
+}
+
+// Command output can hold secrets, so other users of the computer can't read it.
+func TestTeeFilesAreForTheUserAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no such modes")
+	}
+	t.Setenv("TOK_HOME", t.TempDir())
+	if err := os.Mkdir(teeDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	MaybeTee(config.Defaults().Tee, "npm test", 1, "3 failed", strings.Repeat("a long line of real output\n", 100))
+	files := teeFiles()
+	if len(files) != 1 {
+		t.Fatalf("saved files = %v", files)
+	}
+	for path, want := range map[string]os.FileMode{teeDir(): 0o700, files[0].path: 0o600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: mode %v, %v, want %v", path, info.Mode(), err, want)
+		}
 	}
 }
 
@@ -192,5 +237,31 @@ func TestRunTailLines(t *testing.T) {
 	defer func() { TailLines = 0 }()
 	if r := runWriter(t, "short"); r.Stdout != "line 2\n" || r.Stopped {
 		t.Errorf("result = %+v", r)
+	}
+}
+
+// What is piped into tok is for the command.
+func TestRunPassesStdinOn(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	if os.Getenv("TOK_TEST_STDIN") != "" {
+		text, _ := io.ReadAll(os.Stdin)
+		fmt.Printf("read %q\n", text)
+		return
+	}
+	t.Setenv("TOK_TEST_STDIN", "1")
+	in, out, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(out, "hello")
+	out.Close()
+	defer func(f *os.File) { os.Stdin = f }(os.Stdin)
+	os.Stdin = in
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := Run(exe, []string{"-test.run=TestRunPassesStdinOn"}); !strings.Contains(r.Stdout, `read "hello"`) {
+		t.Errorf("the command printed %q, %q", r.Stdout, r.Stderr)
 	}
 }

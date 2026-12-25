@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -60,6 +61,28 @@ func TestOnlyTheProgramNameIsRecorded(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(dataDir, "commands.ndjson"))
 		if row := string(b); !strings.Contains(row, "test") || strings.ContainsAny(row, `/\`) {
 			t.Errorf("tok %s recorded %s", args[0], row)
+		}
+	}
+}
+
+// A whole command in quotes may hold a password, so not even its first word is recorded.
+func TestACommandInQuotesIsNotRecorded(t *testing.T) {
+	const command = "tok-no-such-cmd -psecret"
+	for _, args := range [][]string{{command}, {"summary", command}, {"proxy", command}, {"err", command}} {
+		dataDir := t.TempDir()
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "TOK_TEST_MAIN=1", "TOK_HOME="+dataDir)
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 127 {
+			t.Errorf("tok %q: %v", args, err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dataDir, "*.*json"))
+		for _, f := range files {
+			if b, _ := os.ReadFile(f); strings.Contains(string(b), "secret") {
+				t.Errorf("tok %q recorded %s", args, b)
+			}
+		}
+		if len(files) == 0 {
+			t.Errorf("tok %q recorded nothing", args)
 		}
 	}
 }
@@ -154,14 +177,14 @@ func TestKwargHelpers(t *testing.T) {
 	if !hasFlag([]string{"--graph"}, "graph") {
 		t.Error("hasFlag graph")
 	}
-	if exportKind([]string{"--export", "json"}) != "json" {
-		t.Error("exportKind json")
-	}
-	if exportKind([]string{"--export", "xml"}) != "" {
-		t.Error("exportKind invalid should be empty")
-	}
-	if kwargInt([]string{"--input", "42"}, "input") != 42 {
-		t.Error("kwargInt")
+	for in, want := range map[string]string{
+		"": "", "--daily": "", "--export json": "json", "--export=csv": "csv",
+		"--export xml": "bad", "--export": "bad", "--export=": "bad", "--export --daily": "bad",
+	} {
+		got, ok := oneOf(strings.Fields(in), "export", "json", "csv")
+		if ok != (want != "bad") || ok && got != want {
+			t.Errorf("oneOf(%q) = %q, %v", in, got, ok)
+		}
 	}
 }
 
@@ -180,29 +203,105 @@ func TestParseInitArgs(t *testing.T) {
 		want install.InitOptions
 	}{
 		{"", install.InitOptions{}},
-		{"--claude", install.InitOptions{Claude: true}},
-		{"--cursor --windsurf --enforce", install.InitOptions{Cursor: true, Windsurf: true, Enforce: true}},
-		{"--copilot --gemini --cline --antigravity", install.InitOptions{Copilot: true, Gemini: true, Cline: true, Antigravity: true}},
+		{"--claude", install.InitOptions{Tools: []string{"claude"}}},
+		{"--cursor --windsurf --enforce", install.InitOptions{Tools: []string{"cursor", "windsurf"}, Enforce: true}},
+		{"--copilot --gemini --cline --antigravity", install.InitOptions{Tools: []string{"copilot", "gemini", "cline", "antigravity"}}},
 		{"--show", install.InitOptions{Show: true}},
 		{"--uninstall", install.InitOptions{Uninstall: true}},
-		{"--uninstall --claude", install.InitOptions{Uninstall: true, Claude: true}},
+		{"--uninstall --claude", install.InitOptions{Uninstall: true, Tools: []string{"claude"}}},
 	} {
-		if got, unknown := parseInitArgs(strings.Fields(tc.args)); got != tc.want || unknown != "" {
+		if got, unknown := parseInitArgs(strings.Fields(tc.args)); !reflect.DeepEqual(got, tc.want) || unknown != "" {
 			t.Errorf("init %s = %+v, unknown %q", tc.args, got, unknown)
 		}
 	}
 }
 
-func TestInitChangesNothingOnHelpOrUnknownOption(t *testing.T) {
-	home := t.TempDir()
+// home gives the test a home folder of its own with Claude Code in it, and returns the path
+// of its settings.
+func home(t *testing.T) (settings string) {
+	dir := t.TempDir()
 	for _, name := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
-		t.Setenv(name, home)
+		t.Setenv(name, dir)
 	}
-	t.Setenv("TOK_HOME", filepath.Join(home, ".tok"))
-	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("TOK_HOME", filepath.Join(dir, ".tok"))
+	if err := os.Mkdir(filepath.Join(dir, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	settings := filepath.Join(home, ".claude", "settings.json")
+	return filepath.Join(dir, ".claude", "settings.json")
+}
+
+func tok(args ...string) (out string, code int) {
+	_, _, out, code = dispatch(store.Open(), config.Load(), globalFlags{}, args[0], args[1:])
+	return out, code
+}
+
+// A report or a record is never made from an option that tok can't read.
+func TestBadOptions(t *testing.T) {
+	home(t)
+	for args, want := range map[string]string{
+		"gain --format csv":                         "usage: tok gain",
+		"stats --export xml":                        "usage: tok stats",
+		"stats --model":                             "usage: tok stats",
+		"stats --model --daily":                     "usage: tok stats",
+		"econ --export":                             "usage: tok econ",
+		"usage ingest":                              "usage: tok usage ingest",
+		"usage ingest --claude-code --since monday": "--since wants a day",
+		"usage ingest --claude-code --since":        "usage: tok usage ingest",
+		"usage log --input 5":                       "usage: tok usage log",
+		"usage log --model --input=5":               "usage: tok usage log",
+		"usage log --model m --input 5k":            "not a number: --input 5k",
+		"usage log --model m --output -3":           "not a number: --output -3",
+		"usage log --model m --cost $5":             "not a number: --cost $5",
+		"usage log --model m --cost NaN":            "not a number: --cost NaN",
+		"usage log --model m --input":               "not a number: --input\n",
+		"discover --days 0":                         "usage: tok discover",
+		"discover --days":                           "usage: tok discover",
+		"gain --dayly":                              "unknown option --dayly",
+		"gain --graph=x":                            "unknown option --graph=x",
+		"cache clear":                               "unknown option clear",
+		"show 1 2":                                  "unknown option 2",
+		"doctor --fix":                              "unknown option --fix",
+		"usage ingest --claude-code --day 1":        "unknown option --day",
+	} {
+		if out, code := tok(strings.Fields(args)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("tok %s: exit %d, want %q:\n%s", args, code, want, out)
+		}
+	}
+	for _, args := range []string{"gain --help", "econ -h", "show --list", "stats --model opus --daily", "gain --format=json"} {
+		if out, code := tok(strings.Fields(args)...); code != 0 {
+			t.Errorf("tok %s: exit %d:\n%s", args, code, out)
+		}
+	}
+	if n := len(store.Open().ReadAIUsage()); n != 0 {
+		t.Errorf("%d records from bad options", n)
+	}
+	if out, code := tok("usage", "log", "--model", "m", "--input", "5", "--output=7", "--cost", "0.25"); code != 0 || out != "Logged: m | 5 in + 7 out | $0.25" {
+		t.Errorf("usage log: exit %d: %s", code, out)
+	}
+}
+
+func TestInitExitCode(t *testing.T) {
+	settings := home(t)
+	if err := os.WriteFile(settings, []byte("{,}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := tok("init", "--claude"); code != 1 || !strings.Contains(out, "line 1 is not valid JSON") {
+		t.Errorf("init on broken settings: exit %d:\n%s", code, out)
+	}
+	if out, code := tok("init", "--show"); code != 0 || !strings.Contains(out, "FAIL  Claude Code") {
+		t.Errorf("init --show on broken settings: exit %d:\n%s", code, out)
+	}
+	if out, code := tok("init", "--uninstall"); code != 1 || !strings.Contains(out, "Could not remove tok from:") {
+		t.Errorf("uninstall on broken settings: exit %d:\n%s", code, out)
+	}
+	if b, _ := os.ReadFile(settings); string(b) != "{,}" {
+		t.Errorf("broken settings changed to %q", b)
+	}
+}
+
+func TestInitChangesNothingOnHelpOrUnknownOption(t *testing.T) {
+	settings := home(t)
 	for _, tc := range []struct {
 		args string
 		code int

@@ -2,7 +2,6 @@ package util
 
 import (
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,32 +9,40 @@ import (
 )
 
 var (
-	ansiCodes  = regexp.MustCompile(`\x1b\[[0-9;]*[mGKHF]`)
-	carriageRe = regexp.MustCompile(`\r[^\n]*`)
-	spinnerRe  = regexp.MustCompile(`[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]`)
+	// ansiCodes matches control sequences, such as colors and cursor moves, and links.
+	ansiCodes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+	redrawnRe = regexp.MustCompile(`[^\n]*\r([^\r\n]+)`)
+	spinnerRe = regexp.MustCompile(`(?m)^([ \t]*)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] `)
 )
 
-// StripAnsi removes color/cursor escape codes, carriage-return progress redraws, and braille
-// spinner frames - the noise that inflates command output without adding meaning.
+// StripAnsi removes the noise that inflates command output without adding meaning: color and
+// cursor codes, the spinner in front of a line, and all but the last version of a line that a
+// progress bar drew over and over with carriage returns.
 func StripAnsi(raw string) string {
 	raw = ansiCodes.ReplaceAllString(raw, "")
-	raw = carriageRe.ReplaceAllString(raw, "")
-	return spinnerRe.ReplaceAllString(raw, "")
+	if strings.Contains(raw, "\r") {
+		raw = redrawnRe.ReplaceAllString(raw, "$1")
+		raw = strings.ReplaceAll(raw, "\r", "")
+	}
+	return spinnerRe.ReplaceAllString(raw, "$1")
+}
+
+// StripColors removes control sequences only, for text whose lines may hold carriage returns of
+// their own.
+func StripColors(raw string) string {
+	return strings.ReplaceAll(ansiCodes.ReplaceAllString(raw, ""), "\r\n", "\n")
 }
 
 // Truncate keeps the first maxLines lines and notes how many were dropped.
 func Truncate(text string, maxLines int) string {
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if len(lines) <= maxLines {
 		return text
 	}
 	return strings.Join(lines[:maxLines], "\n") + fmt.Sprintf("\n[+%d more lines]", len(lines)-maxLines)
 }
 
-// EstimateTokens is a rough token count for a string (~4 chars per token).
-func EstimateTokens(text string) int { return len(text) / 4 }
-
-// BytesToTokens converts a byte count to estimated tokens without allocating a filler string.
+// BytesToTokens estimates the tokens in a number of bytes, at 4 bytes each.
 func BytesToTokens(bytes int) int {
 	if bytes < 0 {
 		bytes = 0
@@ -75,14 +82,14 @@ func FormatNumber(n int) string {
 }
 
 func Dollar(n float64) string {
-	switch {
-	case n == 0:
-		return "$0.00"
-	case math.Abs(n) < 0.01:
-		return fmt.Sprintf("$%.4f", n)
-	default:
-		return fmt.Sprintf("$%.2f", n)
+	sign := ""
+	if n < 0 {
+		sign, n = "-", -n
 	}
+	if n > 0 && n < 0.01 {
+		return fmt.Sprintf("%s$%.4f", sign, n)
+	}
+	return fmt.Sprintf("%s$%.2f", sign, n)
 }
 
 func Percent(n float64, digits int) string {

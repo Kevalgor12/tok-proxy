@@ -24,15 +24,15 @@ func BuildCursorHookOutput(payload string) string {
 		return allow
 	}
 
-	outcome := registry.RewriteCommand(obj.Command)
-	if (outcome.Kind != "allow" && outcome.Kind != "ask") || outcome.Rewritten == "" || outcome.Rewritten == obj.Command {
+	rewritten, ok := rewrite(obj.Command, registry.Options{})
+	if !ok {
 		return allow
 	}
 
 	out, ok := marshalNoEscape(map[string]any{
 		"permission":    "deny",
-		"agent_message": guardMessage(outcome.Rewritten),
-		"user_message":  "tok: re-run as `" + outcome.Rewritten + "`",
+		"agent_message": guardMessage(rewritten),
+		"user_message":  "tok: re-run as `" + rewritten + "`",
 	})
 	if !ok {
 		return allow

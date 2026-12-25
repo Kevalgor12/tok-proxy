@@ -3,7 +3,6 @@ package analytics
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
@@ -15,179 +14,109 @@ type GainArgs struct {
 	Graph   bool
 	History bool
 	Daily   bool
-	Format  string
+	JSON    bool
 }
 
-type dayBucket struct {
-	inBytes  int
-	outBytes int
-	saved    int
-	count    int
-}
-
-// RunGain reports filter-compression savings. Views: summary (default), graph, history,
-// daily table, and a JSON export.
+// RunGain reports how much tok shortened the output of commands.
 func RunGain(s *store.Store, cfg config.Config, args GainArgs) string {
 	switch {
-	case args.Format == "json":
-		return gainJSONExport(s)
+	case args.JSON:
+		return jsonPretty(map[string]any{"rows": reversed(s.ReadCommands())})
 	case args.Graph:
 		return gainGraphView(s)
 	case args.History:
 		return gainHistoryView(s)
 	case args.Daily:
 		return gainDailyView(s)
-	default:
-		return gainSummaryView(s, cfg)
 	}
+	return gainSummaryView(s, cfg)
 }
 
-func gainAggregate(cmds []store.CommandRow, days int) dayBucket {
-	var b dayBucket
-	for _, r := range cmds {
-		if !util.WithinDays(r.Timestamp, days) {
-			continue
-		}
-		b.inBytes += r.InputBytes
-		b.outBytes += r.OutBytes
-		b.saved += r.Net()
-		b.count++
-	}
-	return b
+// runSum adds up runs of commands, with their output in bytes.
+type runSum struct{ runs, in, out int }
+
+func (r *runSum) add(c store.CommandRow) {
+	r.runs++
+	r.in += c.InputBytes
+	r.out += c.OutBytes
 }
 
-func gainTokRow(b dayBucket, cfg config.Config) string {
-	inT := util.BytesToTokens(b.inBytes)
-	outT := util.BytesToTokens(b.outBytes)
-	if b.saved < 0 {
-		return fmt.Sprintf("%s → %s tokens   net: tok added ~%s tokens",
-			util.FormatNumber(inT), util.FormatNumber(outT), util.FormatNumber(util.BytesToTokens(-b.saved)))
+func (r runSum) saved() int { return r.in - r.out }
+
+func (r runSum) percent() float64 {
+	if r.in == 0 {
+		return 0
 	}
-	savedT := util.BytesToTokens(b.saved)
-	pct := 0.0
-	if b.inBytes > 0 {
-		pct = float64(b.saved) / float64(b.inBytes) * 100
+	return float64(r.saved()) / float64(r.in) * 100
+}
+
+func (r runSum) text(cfg config.Config) string {
+	sizes := util.FormatNumber(util.BytesToTokens(r.in)) + " → " + util.FormatNumber(util.BytesToTokens(r.out)) + " tokens   "
+	if r.saved() < 0 {
+		return sizes + "net: tok added ~" + util.FormatNumber(util.BytesToTokens(-r.saved())) + " tokens"
 	}
-	cost := float64(savedT) / 1000 * cfg.TokenPricePer1k
-	return fmt.Sprintf("%s → %s tokens   saved %.0f%%  (~%s)",
-		util.FormatNumber(inT), util.FormatNumber(outT), pct, util.Dollar(cost))
+	worth := float64(util.BytesToTokens(r.saved())) / 1000 * cfg.TokenPricePer1k
+	return sizes + "saved " + util.Percent(r.percent(), 0) + "  (~" + util.Dollar(worth) + ")"
 }
 
 func gainSummaryView(s *store.Store, cfg config.Config) string {
-	cmds := s.ReadCommands()
-
+	var today, week, all runSum
+	todayByType, weekByType := newGroups[runSum](), newGroups[runSum]()
+	for _, r := range s.ReadCommands() {
+		all.add(r)
+		if util.WithinDays(r.Timestamp, 7) {
+			week.add(r)
+			if r.InputBytes > 0 { // a command without output leaves nothing to save
+				weekByType.get(r.CmdType).add(r)
+			}
+		}
+		if util.WithinDays(r.Timestamp, 1) {
+			today.add(r)
+			todayByType.get(r.CmdType).add(r)
+		}
+	}
 	lines := []string{
-		"tok savings - filter compression",
+		"tok savings - shorter command output",
 		strings.Repeat("═", 58),
-		"Today:        " + gainTokRow(gainAggregate(cmds, 1), cfg),
-		"Last 7 days:  " + gainTokRow(gainAggregate(cmds, 7), cfg),
-		"All time:     " + gainTokRow(gainAggregate(cmds, 36500), cfg),
+		"Today:        " + today.text(cfg),
+		"Last 7 days:  " + week.text(cfg),
+		"All time:     " + all.text(cfg),
 		"",
 		"Top commands today:",
 	}
-
-	type todayGroup struct{ runs, in, out int }
-	groups := newGroups[todayGroup]()
-	for _, r := range cmds {
-		if !util.WithinDays(r.Timestamp, 1) {
-			continue
-		}
-		g := groups.get(r.CmdType)
-		g.runs++
-		g.in += r.InputBytes
-		g.out += r.OutBytes
+	mostRuns := func(g *orderedGroups[runSum]) []groupEntry[runSum] {
+		types := g.entries()
+		sort.SliceStable(types, func(i, j int) bool { return types[i].val.runs > types[j].val.runs })
+		return types
 	}
-	type topRow struct {
-		cmdType string
-		runs    int
-		avgPct  float64
-	}
-	var topCmds []topRow
-	for _, e := range groups.entries() {
-		pct := 0.0
-		if e.val.in > 0 {
-			pct = float64(e.val.in-e.val.out) / float64(e.val.in) * 100
-		}
-		topCmds = append(topCmds, topRow{e.key, e.val.runs, pct})
-	}
-	sort.SliceStable(topCmds, func(i, j int) bool { return topCmds[i].runs > topCmds[j].runs })
-	topCmds = head(topCmds, 8)
-	if len(topCmds) == 0 {
+	if today.runs == 0 {
 		lines = append(lines, "  (no data yet)")
-	} else {
-		for _, row := range topCmds {
-			lines = append(lines, fmt.Sprintf("  %s %s %d runs",
-				util.Pad(row.cmdType, 14, false), util.Pad(util.Percent(row.avgPct, 0), 5, false), row.runs))
-		}
+	}
+	for _, t := range head(mostRuns(todayByType), 8) {
+		lines = append(lines, fmt.Sprintf("  %-20s %5s  %d %s", t.key, util.Percent(t.val.percent(), 0), t.val.runs, plural(t.val.runs, "run", "runs")))
 	}
 
-	// Command types that saved under 1% this week. Runs with no output are left out: there
-	// was nothing to save.
-	unopt := newGroups[todayGroup]()
-	for _, r := range cmds {
-		if r.InputBytes > 0 && util.WithinDays(r.Timestamp, 7) {
-			g := unopt.get(r.CmdType)
-			g.runs++
-			g.in += r.InputBytes
-			g.out += r.OutBytes
+	var little []string
+	for _, t := range mostRuns(weekByType) {
+		if t.val.percent() < 1 {
+			little = append(little, fmt.Sprintf("%s (×%d)", t.key, t.val.runs))
 		}
 	}
-	type unoptRow struct {
-		cmdType string
-		runs    int
+	if len(little) > 0 {
+		lines = append(lines, "", "Little or no savings (last 7 days):", "  "+strings.Join(head(little, 5), "  "),
+			"  → tok discover shows what else puts out a lot")
 	}
-	var unoptRows []unoptRow
-	for _, e := range unopt.entries() {
-		if float64(e.val.in-e.val.out) < 0.01*float64(e.val.in) {
-			unoptRows = append(unoptRows, unoptRow{e.key, e.val.runs})
-		}
-	}
-	sort.SliceStable(unoptRows, func(i, j int) bool { return unoptRows[i].runs > unoptRows[j].runs })
-	unoptRows = head(unoptRows, 5)
-	if len(unoptRows) > 0 {
-		var compact []string
-		for _, r := range unoptRows {
-			compact = append(compact, fmt.Sprintf("%s (×%d)", r.cmdType, r.runs))
-		}
-		lines = append(lines,
-			"",
-			"Little or no savings (last 7 days):",
-			"  "+strings.Join(compact, "  "),
-			"  → Run: tok discover for optimization suggestions")
-	}
-	return strings.Join(lines, "\n")
+	return strings.Join(append(lines, "", "Money is worked out at "+price{perToken: cfg.TokenPricePer1k / 1000}.String()+"."), "\n")
 }
 
 func gainGraphView(s *store.Store) string {
 	byDay := newGroups[int]()
 	for _, r := range s.ReadCommands() {
-		if !util.WithinDays(r.Timestamp, 30) {
-			continue
+		if util.WithinDays(r.Timestamp, 30) {
+			*byDay.get(util.LocalDay(r.Timestamp)) += r.Net()
 		}
-		*byDay.get(day10(r.Timestamp)) += r.Net()
 	}
-	type row struct {
-		day string
-		sB  int
-	}
-	var rows []row
-	for _, e := range byDay.entries() {
-		rows = append(rows, row{e.key, *e.val})
-	}
-	if len(rows) == 0 {
-		return "No data yet."
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].day < rows[j].day })
-	vals := make([]int, len(rows))
-	for i, r := range rows {
-		vals[i] = r.sB
-	}
-	max := maxInt(vals)
-	lines := []string{"Daily savings (last 30 days, bytes):", ""}
-	for _, r := range rows {
-		lines = append(lines, fmt.Sprintf("  %s %s %s", r.day, bar(r.sB, max, 40), util.FormatNumber(r.sB)))
-	}
-	return strings.Join(lines, "\n")
+	return graph("Daily savings (last 30 days, bytes):", byDay)
 }
 
 func gainHistoryView(s *store.Store) string {
@@ -195,69 +124,29 @@ func gainHistoryView(s *store.Store) string {
 	if len(rows) == 0 {
 		return "No history yet."
 	}
-	lines := []string{"Last 20 commands:", ""}
+	lines := []string{"Last 20 commands (bytes before and after):", ""}
 	for _, r := range rows {
-		ts := strings.ReplaceAll(r.Timestamp, "T", " ")
-		if len(ts) > 19 {
-			ts = ts[:19]
-		}
-		lines = append(lines, fmt.Sprintf("  %s %s %s → %s  %s",
-			ts,
-			util.Pad(r.CmdType, 14, false),
-			util.Pad(util.FormatNumber(r.InputBytes), 8, true),
-			util.Pad(util.FormatNumber(r.OutBytes), 8, true),
-			util.Pad(util.Percent(r.NetPct(), 0), 5, true)))
+		lines = append(lines, fmt.Sprintf("  %s  %-20s %9s → %9s  %5s", util.LocalTime(r.Timestamp), r.CmdType,
+			util.FormatNumber(r.InputBytes), util.FormatNumber(r.OutBytes), util.Percent(r.NetPct(), 0)))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func gainDailyView(s *store.Store) string {
-	type g struct{ runs, inB, outB, sB int }
-	byDay := newGroups[g]()
+	byDay := newGroups[runSum]()
 	for _, r := range s.ReadCommands() {
-		if !util.WithinDays(r.Timestamp, 30) {
-			continue
-		}
-		x := byDay.get(day10(r.Timestamp))
-		x.runs++
-		x.inB += r.InputBytes
-		x.outB += r.OutBytes
-		x.sB += r.Net()
+		byDay.get(util.LocalDay(r.Timestamp)).add(r)
 	}
-	type row struct {
-		day                 string
-		runs, inB, outB, sB int
-	}
-	var rows []row
-	for _, e := range byDay.entries() {
-		rows = append(rows, row{e.key, e.val.runs, e.val.inB, e.val.outB, e.val.sB})
-	}
-	if len(rows) == 0 {
+	days := newestFirst(byDay)
+	if len(days) == 0 {
 		return "No data yet."
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].day > rows[j].day })
-	lines := []string{
-		"Daily savings (last 30 days)",
-		strings.Repeat("─", 70),
-		"Day         Runs      Input         Output          Saved      %",
-		strings.Repeat("─", 70),
-	}
-	for _, r := range rows {
-		pct := 0.0
-		if r.inB > 0 {
-			pct = float64(r.sB) / float64(r.inB) * 100
-		}
-		lines = append(lines, fmt.Sprintf("%s  %s %s %s %s %s",
-			r.day,
-			util.Pad(strconv.Itoa(r.runs), 5, true),
-			util.Pad(util.FormatNumber(r.inB), 11, true),
-			util.Pad(util.FormatNumber(r.outB), 13, true),
-			util.Pad(util.FormatNumber(r.sB), 13, true),
-			util.Pad(util.Percent(pct, 0), 5, true)))
+	header := fmt.Sprintf("%-10s %6s %13s %13s %13s %6s", "Day", "Runs", "Before", "After", "Saved", "%")
+	rule := strings.Repeat("─", len(header))
+	lines := []string{"Daily savings in bytes (last 30 days with commands)", rule, header, rule}
+	for _, d := range days {
+		lines = append(lines, fmt.Sprintf("%-10s %6d %13s %13s %13s %6s", d.key, d.val.runs, util.FormatNumber(d.val.in),
+			util.FormatNumber(d.val.out), util.FormatNumber(d.val.saved()), util.Percent(d.val.percent(), 0)))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func gainJSONExport(s *store.Store) string {
-	return jsonPretty(map[string]any{"rows": reversed(s.ReadCommands())})
 }

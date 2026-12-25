@@ -6,14 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
 
 // buildCmd starts a real executable (.exe/.com found on PATH) directly, skipping a cmd.exe
 // process per call. Everything else goes through cmd.exe: the .cmd/.bat shims that npm, pnpm
-// and yarn install, shell built-ins like dir, and unknown commands (so the "not recognized"
-// message reads the way users expect).
+// and yarn install, and built-ins like dir.
 func buildCmd(cmd string, args []string) *exec.Cmd {
 	p, err := lookPath(cmd)
 	if err == nil {
@@ -42,6 +42,38 @@ func buildCmd(cmd string, args []string) *exec.Cmd {
 	}
 	return c
 }
+
+// builtins are the commands of cmd.exe itself.
+var builtins = strings.Fields("assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype " +
+	"goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename rmdir set setlocal shift start time title type ver verify vol")
+
+// found reports whether there is a program or a built-in to start for cmd.
+func found(cmd string) bool {
+	_, err := lookPath(cmd)
+	return err == nil || slices.Contains(builtins, strings.ToLower(cmd))
+}
+
+// refusal says why tok can't run a program with these arguments, or "". Batch files and built-ins
+// go through cmd.exe, which takes a line break for the end of the command.
+func refusal(cmd string, args []string) string {
+	p, err := lookPath(cmd)
+	ext := strings.ToLower(filepath.Ext(p))
+	if (err == nil && (ext == ".exe" || ext == ".com")) || !slices.ContainsFunc(args, func(a string) bool { return strings.ContainsAny(a, "\r\n") }) {
+		return ""
+	}
+	return "Windows can't pass " + cmd + " an argument with a line break. Run it without tok."
+}
+
+// onlyForShell reports whether Git Bash can run something that Windows itself can't: a script
+// without an extension, or a line break in an argument of one that has a batch file as well.
+func onlyForShell(program string, args []string) bool {
+	if strings.ContainsAny(program, `/\`) && !found(program) {
+		return true
+	}
+	return refusal(program, args) != ""
+}
+
+func exitStatus(state *os.ProcessState) int { return state.ExitCode() }
 
 // notCurrentDir is the variable that stops Windows from looking for a program in the current
 // folder before PATH. Git Bash and PowerShell never look there, so a git.bat that came with a

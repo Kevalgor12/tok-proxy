@@ -1,105 +1,68 @@
 package install
 
-import (
-	"strings"
+import "strings"
 
-	"github.com/Kevalgor12/tok-proxy/internal/util"
-)
+// ruleText is the rule for a guided tool. It goes along with every request, so it is short.
+var ruleText = strings.Join([]string{
+	"## tok: shorter command output",
+	"",
+	"`tok <command>` runs the command, prints a compact version of its output, and returns the same exit code.",
+	"Put `tok` in front of a command that starts with one of these:",
+	"git, gh, npm, pnpm, yarn, tsc, jest, vitest, mocha, playwright test, eslint, prettier, biome, prisma, next build,",
+	"pytest, rspec, rake test, ruff, rubocop, golangci-lint, go build/test/vet, cargo build/test/clippy, pip, uv, bundle, gem,",
+	"docker ps/images/logs/build, kubectl get/logs, terraform plan/apply, pulumi, curl, wget, ls, cat, grep, rg, find, diff.",
+	"",
+	"- `git status` becomes `tok git status`. In a chain, prefix each command: `cd api && tok npm ci`.",
+	"- Leave a command with a pipe, a redirect, or `$(...)` as it is.",
+	"- Leave dev servers, watch mode, followed logs, and anything that waits for input as they are, such as",
+	"  `npm run dev` or `docker logs -f`: tok prints only when a command ends.",
+	"- If `tok` is not installed, run the command without it.",
+}, "\n")
 
-// Instruction-mode support for IDEs whose hooks cannot rewrite a command (Cursor, Antigravity,
-// Windsurf, and the rest). tok can't transparently intercept them - only Claude Code exposes a
-// hook that rewrites the command - so instead it writes a rule into the tool's real rules file
-// asking the agent to prefix commands with `tok`. Best-effort: savings depend on the model
-// following the rule.
-
+// The markers around tok's rule in a file that also holds rules of the user's.
 const (
 	ruleStart = "<!-- tok:start -->"
 	ruleEnd   = "<!-- tok:end -->"
 )
 
-// tokRuleText is the shared guidance body (no markers, no frontmatter).
-func tokRuleText() string {
-	return strings.Join([]string{
-		"## tok - compress shell output to save AI tokens",
-		"",
-		"Before running a shell command, prefix it with `tok` when the leading program is one of:",
-		"git, npm/pnpm/yarn, pip/uv/bundle/gem/prisma, tsc, jest/vitest/mocha, pytest/rspec/rake test,",
-		"go, cargo, eslint/prettier/biome, ruff/golangci-lint/rubocop, gh, docker/kubectl,",
-		"pulumi/terraform, curl/wget, ls/cat/grep/find/diff. tok runs the real command and returns a",
-		"compact summary, often less than half the size, with the exit code and side effects preserved.",
-		"",
-		"Examples: `git status` -> `tok git status`; `npm install` -> `tok npm install`; `tsc` -> `tok tsc`.",
-		"In a compound command, prefix each recognized part: `cd api && npm ci` -> `cd api && tok npm ci`.",
-		"Leave commands with pipes, redirects, or `$(...)` unprefixed. If `tok` isn't installed, use the bare command.",
-	}, "\n")
+// setRule puts tok's rule into a rules file, in the place of an earlier one.
+func setRule(text string) (string, error) {
+	rule := ruleStart + "\n" + ruleText + "\n" + ruleEnd
+	if start, end, ok := findRule(text); ok {
+		return text[:start] + rule + text[end:], nil
+	}
+	if text != "" {
+		text = strings.TrimRight(text, "\r\n") + "\n\n"
+	}
+	return text + rule + "\n", nil
 }
 
-// tokRuleBlock wraps the rule in markers for insertion into a shared rules file the user may
-// also edit (Antigravity's AGENTS.md, Windsurf's global_rules.md).
-func tokRuleBlock() string {
-	return ruleStart + "\n" + tokRuleText() + "\n" + ruleEnd
+// dropRule takes tok's rule out of a rules file.
+func dropRule(text string) (string, error) {
+	start, end, ok := findRule(text)
+	if !ok {
+		return text, nil
+	}
+	before, after := strings.TrimRight(text[:start], "\r\n"), strings.TrimLeft(text[end:], "\r\n")
+	switch {
+	case before == "":
+		return after, nil
+	case after == "":
+		return before + "\n", nil
+	}
+	return before + "\n\n" + after, nil
 }
 
-// upsertRulesBlock inserts or refreshes tok's marker block in the rules file at path,
-// creating the file if needed and leaving any surrounding user content untouched. Returns
-// installed / updated / skipped / failed.
-func upsertRulesBlock(path string) string {
-	block := tokRuleBlock()
-	existing, had := util.ReadFileIfExists(path)
-	if !had {
-		if !util.WriteFileSafe(path, block+"\n") {
-			return "failed"
-		}
-		return "installed"
+// findRule returns where tok's rule is in a text. Without its end marker it is the start
+// marker alone, since the text below may be the user's.
+func findRule(text string) (start, end int, ok bool) {
+	start = strings.Index(text, ruleStart)
+	if start < 0 {
+		return 0, 0, false
 	}
-	if start := strings.Index(existing, ruleStart); start >= 0 {
-		end := strings.Index(existing, ruleEnd)
-		if end < 0 || end < start {
-			end = len(existing) - len(ruleEnd) // malformed: treat rest as the block
-		}
-		candidate := existing[:start] + block + existing[end+len(ruleEnd):]
-		if candidate == existing {
-			return "skipped"
-		}
-		if !util.WriteFileSafe(path, candidate) {
-			return "failed"
-		}
-		return "updated"
+	end = strings.Index(text[start:], ruleEnd)
+	if end < 0 {
+		return start, start + len(ruleStart), true
 	}
-	sep := "\n\n"
-	if strings.HasSuffix(existing, "\n") {
-		sep = "\n"
-	}
-	if !util.WriteFileSafe(path, existing+sep+block+"\n") {
-		return "failed"
-	}
-	return "updated"
-}
-
-// removeRulesBlock strips tok's marker block from the rules file at path. Returns true if it
-// removed anything.
-func removeRulesBlock(path string) bool {
-	existing, had := util.ReadFileIfExists(path)
-	if !had {
-		return false
-	}
-	start := strings.Index(existing, ruleStart)
-	end := strings.Index(existing, ruleEnd)
-	if start < 0 || end < start {
-		return false
-	}
-	cleaned := strings.TrimRight(existing[:start], "\n")
-	rest := existing[end+len(ruleEnd):]
-	if cleaned != "" && strings.TrimSpace(rest) != "" {
-		cleaned += "\n"
-	}
-	cleaned += strings.TrimLeft(rest, "\n")
-	util.WriteFileSafe(path, strings.TrimRight(cleaned, "\n"))
-	return true
-}
-
-// hasRulesBlock reports whether tok's managed rule block is present in a shared rules file.
-func hasRulesBlock(path string) bool {
-	c, ok := util.ReadFileIfExists(path)
-	return ok && strings.Contains(c, ruleStart)
+	return start, start + end + len(ruleEnd), true
 }

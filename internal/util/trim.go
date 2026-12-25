@@ -5,13 +5,14 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Every helper here that drops lines leaves a marker line in the text ("[+N more ...]" or
 // "[... N lines omitted ...]"). WasTruncated recognizes those markers, so the caller can tell
 // a reformatted output apart from one that lost content, and save the full text when needed.
 
-var omitMarkerRe = regexp.MustCompile(`(?m)^\s*\[(\+\d+ more|\.\.\. \d+ lines? omitted)`)
+var omitMarkerRe = regexp.MustCompile(`(?m)^\s*\[(\+\d+ more|\.\.\. \d+ lines? omitted)|\[\+\d+ chars\]`)
 
 // WasTruncated reports whether s carries a marker left by a line-dropping helper.
 func WasTruncated(s string) bool { return omitMarkerRe.MatchString(s) }
@@ -87,7 +88,11 @@ func FocusLines(text string, maxLines int) string {
 
 // ClipLine shortens one line to at most n runes, marking the cut. Minified files and long
 // generated lines are the usual reason a single grep or diff line runs to kilobytes.
-func ClipLine(s string, n int) string {
+func ClipLine(s string, n int) string { return ClipAround(s, 0, n) }
+
+// ClipAround is ClipLine for a line in which the byte at an index matters, so that the part around
+// it stays.
+func ClipAround(s string, at, n int) string {
 	if n <= 0 || len(s) <= n {
 		return s
 	}
@@ -95,7 +100,18 @@ func ClipLine(s string, n int) string {
 	if len(r) <= n {
 		return s
 	}
-	return string(r[:n]) + fmt.Sprintf(" ...[+%d chars]", len(r)-n)
+	start := 0
+	if seen := utf8.RuneCountInString(s[:at]); seen > n*2/3 {
+		start = min(seen-n/3, len(r)-n)
+	}
+	text := string(r[start : start+n])
+	if start > 0 {
+		text = fmt.Sprintf("[+%d chars]... ", start) + text
+	}
+	if left := len(r) - start - n; left > 0 {
+		text += fmt.Sprintf(" ...[+%d chars]", left)
+	}
+	return text
 }
 
 // RotateIfLarge renames path to path+".1" (replacing an older rotation) once it grows past

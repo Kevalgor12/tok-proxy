@@ -1,14 +1,15 @@
-// Package usage ingests AI token-usage records into tok's local store from Claude Code's
-// local logs, the ccusage CLI, or manual entry, and reports the models it has seen.
+// Package usage imports what AI models consumed into tok's local store: from Claude Code's
+// logs, from the ccusage tool, or by hand.
 package usage
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,12 +17,13 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
+	"github.com/Kevalgor12/tok-proxy/internal/transcript"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
 type IngestArgs struct {
-	Source string // "claude-code" | "ccusage"
-	Since  string
+	Source string // store.FromClaudeCode or store.FromCcusage
+	Since  string // a day, or empty
 }
 
 type ManualLogArgs struct {
@@ -33,23 +35,31 @@ type ManualLogArgs struct {
 	Cost       float64
 }
 
-func RunUsageIngest(s *store.Store, cfg config.Config, args IngestArgs) string {
-	switch args.Source {
-	case "claude-code":
-		return ingestClaudeCode(s, cfg, args.Since)
-	case "ccusage":
-		return ingestCcusage(s, args.Since)
-	default:
-		return "unknown source"
+// RunUsageIngest imports usage records. It returns what it did and the exit code.
+func RunUsageIngest(s *store.Store, cfg config.Config, args IngestArgs) (string, int) {
+	var since time.Time
+	if args.Since != "" {
+		day, ok := util.ParseDay(args.Since)
+		if !ok {
+			return fmt.Sprintf("tok usage ingest: --since wants a day such as 2026-01-31, not %q", args.Since), 2
+		}
+		since = day
 	}
+	if args.Source == store.FromCcusage {
+		return ingestCcusage(s, since)
+	}
+	return ingestClaudeCode(s, cfg.ClaudeCodeDataDir, since)
 }
 
-// claudeLine is the subset of a Claude Code transcript line we read: an assistant turn
-// carries the model and its token usage.
-type claudeLine struct {
+// logLine is a line of a Claude Code transcript, as far as it tells about token usage. A
+// response of the model takes one line for each of its parts, and each carries the usage of
+// the whole response up to then.
+type logLine struct {
 	Type      string `json:"type"`
 	Timestamp string `json:"timestamp"`
+	RequestID string `json:"requestId"`
 	Message   struct {
+		ID    string `json:"id"`
 		Model string `json:"model"`
 		Usage *struct {
 			InputTokens              int `json:"input_tokens"`
@@ -60,138 +70,187 @@ type claudeLine struct {
 	} `json:"message"`
 }
 
-func ingestClaudeCode(s *store.Store, cfg config.Config, since string) string {
-	root := cfg.ClaudeCodeDataDir
+func ingestClaudeCode(s *store.Store, root string, since time.Time) (string, int) {
 	if !util.FileExists(root) {
-		return "Claude Code data directory not found: " + root
+		return "Claude Code data directory not found: " + root, 1
 	}
-
-	sinceT, hasSince := parseSince(since)
-	inserted, skipped, fileCount := 0, 0, 0
-
-	for _, file := range collectJsonl(root) {
-		fileCount++
-		content, err := os.ReadFile(file)
+	files := transcript.Files(root, since)
+	sessions := map[string]bool{}
+	var unread []string                       // sessions with a transcript tok could not read
+	rows := map[string]*store.AIUsageRecord{} // by response
+	parts := map[string]bool{}                // the time and model of every line with usage
+	var order []*store.AIUsageRecord
+	for _, file := range files {
+		session := strings.TrimSuffix(filepath.Base(file), ".jsonl")
+		lines, err := usageLines(file)
 		if err != nil {
-			util.AppendErrorLog("ingestClaudeCode.read", err)
+			util.AppendErrorLog("usage.transcript", err)
+			unread = append(unread, session)
 			continue
 		}
-		sessionID := strings.TrimSuffix(filepath.Base(file), ".jsonl")
-		for _, line := range strings.Split(string(content), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
+		sessions[session] = true
+		for _, line := range lines {
+			usage, model := line.Message.Usage, line.Message.Model
+			parts[line.Timestamp+"|"+model] = true
+			id := line.Message.ID + "|" + line.RequestID
+			if line.Message.ID == "" {
+				id = session + "|" + line.Timestamp
 			}
-			var obj claudeLine
-			if json.Unmarshal([]byte(trimmed), &obj) != nil || obj.Type != "assistant" {
-				continue
+			row := rows[id]
+			if row == nil {
+				row = &store.AIUsageRecord{Timestamp: line.Timestamp, SessionID: session, Model: model, Source: store.FromClaudeCode}
+				rows[id] = row
+				order = append(order, row)
 			}
-			if obj.Message.Usage == nil || obj.Message.Model == "" || obj.Timestamp == "" {
-				continue
-			}
-			if hasSince {
-				if t, ok := parseTime(obj.Timestamp); ok && t.Before(sinceT) {
-					continue
-				}
-			}
-			u := obj.Message.Usage
-			ok := s.AppendAIUsage(store.AIUsageRecord{
-				Timestamp:        obj.Timestamp,
-				SessionID:        sessionID,
-				Model:            obj.Message.Model,
-				Source:           "claude-code",
-				InputTokens:      u.InputTokens,
-				OutputTokens:     u.OutputTokens,
-				CacheWriteTokens: u.CacheCreationInputTokens,
-				CacheReadTokens:  u.CacheReadInputTokens,
-			})
-			if ok {
-				inserted++
-			} else {
-				skipped++
-			}
+			row.InputTokens, row.OutputTokens = usage.InputTokens, usage.OutputTokens
+			row.CacheWriteTokens, row.CacheReadTokens = usage.CacheCreationInputTokens, usage.CacheReadInputTokens
 		}
 	}
-	return fmt.Sprintf("Ingested %s new entries from %d files. Skipped %s already imported.",
-		util.FormatNumber(inserted), fileCount, util.FormatNumber(skipped))
-}
 
-// collectJsonl walks root and returns every .jsonl file beneath it.
-func collectJsonl(root string) []string {
-	var out []string
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // unreadable dir: skip its subtree, keep walking the rest
+	for _, session := range unread {
+		delete(sessions, session)
+	}
+
+	inPeriod := func(r store.AIUsageRecord) bool {
+		t, ok := util.ParseTime(r.Timestamp)
+		return ok && !t.Before(since)
+	}
+	all := make([]store.AIUsageRecord, 0, len(order))
+	for _, row := range order {
+		if inPeriod(*row) {
+			all = append(all, *row)
 		}
-		if !d.IsDir() && strings.HasSuffix(d.Name(), ".jsonl") {
-			out = append(out, path)
-		}
-		return nil
+	}
+	added, err := s.ReplaceAIUsage(all, func(r store.AIUsageRecord) bool {
+		// A forked session has the responses of the first one, whose transcript may be gone.
+		return r.Source == store.FromClaudeCode && inPeriod(r) && (sessions[r.SessionID] || parts[r.Timestamp+"|"+r.Model])
 	})
-	return out
+	if err != nil {
+		return "Could not save the usage records: " + err.Error(), 1
+	}
+	text := fmt.Sprintf("Read %s model responses in %s transcripts, %s of them new.",
+		util.FormatNumber(len(all)), util.FormatNumber(len(files)-len(unread)), util.FormatNumber(added))
+	if days := s.CcusageDays(); slices.ContainsFunc(all, func(r store.AIUsageRecord) bool { return days[util.LocalDay(r.Timestamp)] }) {
+		text += "\nFor days that also have records from ccusage, the reports use those."
+	}
+	if len(unread) > 0 {
+		return text + fmt.Sprintf("\n%s more could not be read. The records that tok has from them stay as they are, so run this again later.", util.FormatNumber(len(unread))), 1
+	}
+	return text, 0
 }
 
-// ccusageOutput is the daily rollup ccusage --json emits.
-type ccusageOutput struct {
+// usageLines returns the lines of a transcript that tell the usage of a model.
+func usageLines(file string) (lines []logLine, err error) {
+	err = transcript.EachLine(file, func(raw []byte) {
+		var line logLine
+		if !bytes.Contains(raw, []byte(`"usage"`)) || json.Unmarshal(raw, &line) != nil {
+			return
+		}
+		// Claude Code writes messages of its own under the model name <synthetic>.
+		if line.Type == "assistant" && line.Message.Usage != nil && line.Message.Model != "" && line.Message.Model != "<synthetic>" {
+			lines = append(lines, line)
+		}
+	})
+	return lines, err
+}
+
+// ccusageReport is what `ccusage daily --json` prints.
+type ccusageReport struct {
 	Daily []struct {
-		Date   string `json:"date"`
-		Models map[string]struct {
-			InputTokens              int     `json:"input_tokens"`
-			OutputTokens             int     `json:"output_tokens"`
-			CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
-			Cost                     float64 `json:"cost"`
-		} `json:"models"`
+		Period     string   `json:"period"`
+		Date       string   `json:"date"` // in older versions
+		TotalCost  float64  `json:"totalCost"`
+		ModelsUsed []string `json:"modelsUsed"`
+		ccusageTokens
+		ModelBreakdowns []struct {
+			ModelName string  `json:"modelName"`
+			Cost      float64 `json:"cost"`
+			ccusageTokens
+		} `json:"modelBreakdowns"`
 	} `json:"daily"`
 }
 
-func ingestCcusage(s *store.Store, since string) string {
-	sinceArg := since
-	if sinceArg == "" {
-		sinceArg = isoDaysAgo(90)
-	}
+type ccusageTokens struct {
+	InputTokens         int `json:"inputTokens"`
+	OutputTokens        int `json:"outputTokens"`
+	CacheCreationTokens int `json:"cacheCreationTokens"`
+	CacheReadTokens     int `json:"cacheReadTokens"`
+}
 
-	res := run.Run("ccusage", []string{"--json", "--since", sinceArg})
+func ingestCcusage(s *store.Store, since time.Time) (string, int) {
+	if since.IsZero() {
+		since = util.FirstDay(90)
+	}
+	args := []string{"daily", "--json", "--since", since.Format("20060102")}
+	var res run.Result
+	if _, err := exec.LookPath("ccusage"); err == nil {
+		res = run.Run("ccusage", args)
+	} else {
+		res = run.Run("npx", append([]string{"--yes", "ccusage"}, args...))
+	}
 	if res.ExitCode != 0 {
-		res = run.Run("npx", []string{"--yes", "ccusage", "--json", "--since", sinceArg})
+		return fmt.Sprintf("ccusage failed with exit code %d. If it isn't installed: npm i -g ccusage\n%s", res.ExitCode, strings.TrimSpace(res.Stderr)), 1
 	}
-	if res.ExitCode != 0 {
-		detail := strings.TrimSpace(res.Stderr)
-		if detail == "" {
-			detail = "unknown"
-		}
-		return "ccusage failed. Install with: npm i -g ccusage  (error: " + detail + ")"
+	rows, err := readCcusage([]byte(res.Stdout))
+	if err != nil {
+		return "tok can't read the answer of ccusage: " + err.Error(), 1
 	}
+	days := map[string]bool{}
+	for _, r := range rows {
+		days[r.SessionID] = true
+	}
+	added, err := s.ReplaceAIUsage(rows, func(r store.AIUsageRecord) bool {
+		return r.Source == store.FromCcusage && days[r.SessionID]
+	})
+	if err != nil {
+		return "Could not save the usage records: " + err.Error(), 1
+	}
+	return fmt.Sprintf("Read %s records from ccusage, one for each day and model, %s of them new.",
+		util.FormatNumber(len(rows)), util.FormatNumber(added)), 0
+}
 
-	var parsed ccusageOutput
-	if json.Unmarshal([]byte(res.Stdout), &parsed) != nil || parsed.Daily == nil {
-		return "ccusage returned no daily data"
+// readCcusage turns a daily report into one record for each day and model, at noon of the day.
+func readCcusage(report []byte) (rows []store.AIUsageRecord, err error) {
+	if strings.TrimSpace(string(report)) == "[]" {
+		return nil, nil // some versions print this when there is no usage
 	}
-
-	inserted, skipped := 0, 0
+	var parsed ccusageReport
+	if err := util.DecodeJSON(report, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.Daily == nil {
+		return nil, fmt.Errorf("it has no daily data")
+	}
 	for _, day := range parsed.Daily {
-		ts := day.Date + "T12:00:00.000Z"
-		for model, data := range day.Models {
-			ok := s.AppendAIUsage(store.AIUsageRecord{
-				Timestamp:        ts,
-				SessionID:        "ccusage-" + day.Date,
+		name := day.Period
+		if name == "" {
+			name = day.Date
+		}
+		start, ok := util.ParseDay(name)
+		if !ok {
+			return nil, fmt.Errorf("%q is not a day", name)
+		}
+		add := func(model string, t ccusageTokens, cost float64) {
+			rows = append(rows, store.AIUsageRecord{
+				Timestamp:        util.IsoAt(start.Add(12 * time.Hour)),
+				SessionID:        store.CcusageDay + name,
 				Model:            model,
-				Source:           "ccusage",
-				InputTokens:      data.InputTokens,
-				OutputTokens:     data.OutputTokens,
-				CacheWriteTokens: data.CacheCreationInputTokens,
-				CacheReadTokens:  data.CacheReadInputTokens,
-				CostUSD:          data.Cost,
+				Source:           store.FromCcusage,
+				InputTokens:      t.InputTokens,
+				OutputTokens:     t.OutputTokens,
+				CacheWriteTokens: t.CacheCreationTokens,
+				CacheReadTokens:  t.CacheReadTokens,
+				CostUSD:          cost,
 			})
-			if ok {
-				inserted++
-			} else {
-				skipped++
-			}
+		}
+		for _, m := range day.ModelBreakdowns {
+			add(m.ModelName, m.ccusageTokens, m.Cost)
+		}
+		if len(day.ModelBreakdowns) == 0 {
+			add(strings.Join(day.ModelsUsed, ", "), day.ccusageTokens, day.TotalCost)
 		}
 	}
-	return fmt.Sprintf("Ingested %s new entries from ccusage. Skipped %s already imported.",
-		util.FormatNumber(inserted), util.FormatNumber(skipped))
+	return rows, nil
 }
 
 func RunUsageLog(s *store.Store, args ManualLogArgs) string {
@@ -199,7 +258,7 @@ func RunUsageLog(s *store.Store, args ManualLogArgs) string {
 		Timestamp:        util.NowIso(),
 		SessionID:        uuidV4(),
 		Model:            args.Model,
-		Source:           "manual",
+		Source:           store.FromUser,
 		InputTokens:      args.Input,
 		OutputTokens:     args.Output,
 		CacheWriteTokens: args.CacheWrite,
@@ -211,75 +270,40 @@ func RunUsageLog(s *store.Store, args ManualLogArgs) string {
 }
 
 func RunUsageModels(s *store.Store) string {
-	type agg struct {
-		n      int
-		tokens int
-		cost   float64
+	type model struct {
+		name            string
+		records, tokens int
+		cost            float64
 	}
-	byModel := map[string]*agg{}
-	var order []string
+	byName := map[string]*model{}
+	var all []*model
 	for _, r := range s.ReadAIUsage() {
-		g, ok := byModel[r.Model]
-		if !ok {
-			g = &agg{}
-			byModel[r.Model] = g
-			order = append(order, r.Model)
+		m := byName[r.Model]
+		if m == nil {
+			m = &model{name: r.Model}
+			byName[r.Model] = m
+			all = append(all, m)
 		}
-		g.n++
-		g.tokens += r.InputTokens + r.OutputTokens
-		g.cost += r.CostUSD
+		m.records++
+		m.tokens += r.InputTokens + r.OutputTokens
+		m.cost += r.CostUSD
 	}
-	if len(order) == 0 {
+	if len(all) == 0 {
 		return "No models seen yet."
 	}
-	type row struct {
-		model  string
-		n      int
-		tokens int
-		cost   float64
-	}
-	rows := make([]row, len(order))
-	for i, k := range order {
-		g := byModel[k]
-		rows[i] = row{k, g.n, g.tokens, g.cost}
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].tokens > rows[j].tokens })
+	sort.SliceStable(all, func(i, j int) bool { return all[i].tokens > all[j].tokens })
 
 	lines := []string{"Models seen:", ""}
-	for _, r := range rows {
-		lines = append(lines, fmt.Sprintf("  %s %s entries  %s tokens  %s",
-			util.Pad(r.model, 28, false), util.Pad(fmt.Sprintf("%d", r.n), 6, true),
-			util.Pad(util.FormatNumber(r.tokens), 11, true), util.Dollar(r.cost)))
+	for _, m := range all {
+		cost := "cost unknown"
+		if m.cost > 0 {
+			cost = util.Dollar(m.cost)
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s records  %s tokens  %s",
+			util.Pad(m.name, 28, false), util.Pad(util.FormatNumber(m.records), 6, true),
+			util.Pad(util.FormatNumber(m.tokens), 11, true), cost))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func parseTime(s string) (time.Time, bool) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
-// parseSince accepts an ISO timestamp or a bare YYYY-MM-DD date for the --since filter.
-func parseSince(since string) (time.Time, bool) {
-	if since == "" {
-		return time.Time{}, false
-	}
-	if t, ok := parseTime(since); ok {
-		return t, true
-	}
-	if t, err := time.Parse("2006-01-02", since); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
-func isoDaysAgo(days int) string {
-	return time.Now().Add(-time.Duration(days) * 24 * time.Hour).UTC().Format("2006-01-02")
 }
 
 // uuidV4 returns a random RFC 4122 version-4 UUID for tagging manual usage entries.

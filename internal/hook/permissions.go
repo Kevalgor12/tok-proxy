@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -211,15 +210,25 @@ func readsNamedFiles(program string) bool {
 // allows reports whether an allow rule covers c. It is false for a command tok does not wrap,
 // such as rm, even when a rule covers it: Claude Code has more checks for those than the rules.
 func (p permissionRules) allows(c part) bool {
-	if !c.simple || registry.RewriteCommand(c.text()).Kind == "none" {
+	withTok := len(c.words) > 1 && c.words[0].raw == "tok"
+	if withTok {
+		c.words = c.words[1:]
+	}
+	if _, wrapped := registry.Rewrite(c.text(), registry.Options{}); !c.simple || !wrapped {
 		return false
 	}
 	words := c.words
-	forms := []string{c.text(), "tok " + c.text()} // as Claude wrote it, and as tok runs it
+	var forms []string
+	add := func(text string) {
+		forms = append(forms, "tok "+text) // as tok runs it
+		if !withTok {
+			forms = append(forms, text) // as Claude wrote it
+		}
+	}
+	add(c.text())
 	for next := unwrap(words); len(next) < len(words); next = unwrap(words) {
 		words = next
-		text := part{words: words}.text()
-		forms = append(forms, text, "tok "+text)
+		add(part{words: words}.text())
 	}
 	// With an env assignment or a wrapper's options in front, the first word doesn't say which
 	// program runs.
@@ -298,14 +307,14 @@ var managedDir = func() string {
 	return "/etc/claude-code"
 }()
 
-// claudeDirs returns the folder of the user's Claude Code settings and the path of its state
-// file, which records the folders the user trusts.
-func claudeDirs() (config, state string) {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		return dir, filepath.Join(dir, ".claude.json")
+// stateFile returns the path of the file in which Claude Code records the folders the user
+// trusts.
+func stateFile() string {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		dir, _ = os.UserHomeDir()
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude"), filepath.Join(home, ".claude.json")
+	return filepath.Join(dir, ".claude.json")
 }
 
 // readSettings returns the settings that apply in the project, in the order of their sources.
@@ -320,7 +329,7 @@ func readSettings(root string) (all []settings, err error) {
 			err = readErr
 		}
 	}
-	user, _ := claudeDirs()
+	user := util.ClaudeDir()
 	read(fromServer, user, "remote-settings.json")
 	read(fromFiles, managedDir, "managed-settings.json")
 	dropIns, _ := filepath.Glob(filepath.Join(managedDir, "managed-settings.d", "*.json"))
@@ -378,6 +387,7 @@ func (o object) get(key string, v any) error {
 
 // ruleSettings are the parts of a settings file that say which commands may run.
 type ruleSettings struct {
+	empty            bool
 	allow, ask, deny []string
 	managedOnly      bool // allowManagedPermissionRulesOnly
 	helper           bool // has a policyHelper
@@ -388,9 +398,10 @@ type ruleSettings struct {
 func parseSettings(data []byte) (s ruleSettings, err error) {
 	var top, rules, sandbox object
 	var helper, helpers any
-	if err := json.Unmarshal(data, &top); err != nil {
+	if err := util.DecodeJSON(data, &top); err != nil {
 		return s, err
 	}
+	s.empty = len(top) == 0
 	err = errors.Join(
 		top.get("permissions", &rules), top.get("sandbox", &sandbox),
 		rules.get("allow", &s.allow), rules.get("ask", &s.ask), rules.get("deny", &s.deny),
@@ -413,11 +424,8 @@ func loadRules(root string) (rules permissionRules, err error) {
 	var unsandboxed []string
 	for _, file := range all {
 		var s ruleSettings
-		data := bytes.TrimSpace(bytes.TrimPrefix(file.json, []byte("\xef\xbb\xbf")))
-		if len(data) > 0 {
-			if s, err = parseSettings(data); err != nil {
-				return permissionRules{}, fmt.Errorf("%s: %w", file.name, err)
-			}
+		if s, err = parseSettings(file.json); err != nil {
+			return permissionRules{}, fmt.Errorf("%s: %w", file.name, err)
 		}
 		for _, r := range append(s.deny, s.ask...) {
 			// The tool may be a pattern here, such as * for every tool.
@@ -439,7 +447,7 @@ func loadRules(root string) (rules permissionRules, err error) {
 			if s.helper {
 				return permissionRules{}, fmt.Errorf("%s: a policyHelper program sets the rules", file.name)
 			}
-			if admin == fromUser && len(data) > len("{}") {
+			if admin == fromUser && !s.empty {
 				admin = file.from
 			}
 			adminOnly = adminOnly || s.managedOnly
@@ -516,8 +524,7 @@ func guardedNames(pattern string) (names []string) {
 // folderTrusted reports whether the user has accepted Claude Code's trust question for dir or
 // a folder above it in the same repository.
 func folderTrusted(dir string) bool {
-	_, stateFile := claudeDirs()
-	b, err := os.ReadFile(stateFile)
+	b, err := os.ReadFile(stateFile())
 	if err != nil {
 		return false
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -64,8 +65,19 @@ func Run(cmd string, args []string) Result {
 	if p, ok := launchers[cmd]; ok {
 		cmd, args = p[0], append(append([]string(nil), p[1:]...), args...)
 	}
+	if !found(cmd) {
+		return notFound(cmd)
+	}
+	if why := refusal(cmd, args); why != "" {
+		return Result{Stderr: "tok: " + why, ExitCode: 126}
+	}
 	start := time.Now()
 	c := buildCmd(cmd, args)
+	// What is piped into tok is for the command. From a terminal it gets nothing, since tok
+	// shows a question that it asks only after it exits.
+	if in, err := os.Stdin.Stat(); err == nil && (in.Mode().IsRegular() || in.Mode()&fs.ModeNamedPipe != 0) {
+		c.Stdin = os.Stdin
+	}
 	var stdout, stderr strings.Builder
 	c.Stdout = &stdout
 	var head *lineLimit
@@ -87,11 +99,11 @@ func Run(cmd string, args []string) Result {
 	if err != nil && !stopped {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			exitCode = ee.ExitCode()
+			exitCode = exitStatus(ee.ProcessState)
 		} else if errors.Is(err, exec.ErrWaitDelay) && c.ProcessState != nil {
-			exitCode = c.ProcessState.ExitCode()
+			exitCode = exitStatus(c.ProcessState)
 		} else {
-			// spawn error (command not found, etc.)
+			// The program could not be started.
 			util.AppendErrorLog("runner.spawn", err)
 			exitCode = 1
 			if stderr.Len() == 0 {
@@ -104,6 +116,38 @@ func Run(cmd string, args []string) Result {
 		out = lastLines(out, TailLines)
 	}
 	return Result{Stdout: out, Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs, Stopped: stopped}
+}
+
+// plainName matches the name of a program, and not a path or a whole command in quotes.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
+
+// missingFor is how long tok remembers that it could not find a program.
+const missingFor = 7 * 24 * time.Hour
+
+// notFound is the result of a command whose program tok can't find. A shell may still know the
+// name, as a function or an alias, so the hook leaves the command alone from then on.
+func notFound(cmd string) Result {
+	msg := "tok: command not found: " + cmd
+	if plainName.MatchString(cmd) {
+		store.Open().SetMeta("missing:"+cmd, util.NowIso())
+		msg += "\nIf it is a shell function or an alias, run the same command again: tok now leaves it alone."
+	}
+	return Result{Stderr: msg, ExitCode: 127}
+}
+
+// Unfit reports whether tok can't start a program with these arguments the way the shell does.
+func Unfit(program string, args []string) bool {
+	return missing(program) || onlyForShell(program, args)
+}
+
+// missing reports whether tok could not find a program lately, and still can't.
+func missing(program string) bool {
+	seen, ok := store.Open().GetMeta("missing:" + program)
+	if !ok {
+		return false
+	}
+	at, ok := util.ParseTime(seen)
+	return ok && time.Since(at) < missingFor && !found(program)
 }
 
 // lineLimit passes writes through until max lines have gone by, then calls stop once and
@@ -208,9 +252,10 @@ func MaybeTee(cfg config.TeeConfig, cmdType string, exitCode int, shown, raw str
 		return shown
 	}
 	util.EnsureDir(teeDir())
+	_ = os.Chmod(teeDir(), 0o700) // earlier versions let other users in
 	name := fmt.Sprintf("%d_%s.log", time.Now().UnixNano(), unsafeName.ReplaceAllString(cmdType, "-"))
 	teePath := filepath.Join(teeDir(), name)
-	if err := os.WriteFile(teePath, []byte(raw), 0o644); err != nil {
+	if err := os.WriteFile(teePath, []byte(raw), 0o600); err != nil {
 		util.AppendErrorLog("maybeTee", err)
 		return shown
 	}

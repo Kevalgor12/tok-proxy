@@ -32,6 +32,13 @@ func TestRunKeepsOutputWhenInterrupted(t *testing.T) {
 	}
 }
 
+func TestRunReportsSignalsLikeAShell(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	if r := Run("sh", []string{"-c", "kill -9 $$"}); r.ExitCode != 137 {
+		t.Errorf("exit = %d, want 137", r.ExitCode)
+	}
+}
+
 // A background process that keeps the output pipe open must not keep tok waiting.
 func TestRunDoesNotWaitForBackgroundChildren(t *testing.T) {
 	t.Setenv("TOK_HOME", t.TempDir())

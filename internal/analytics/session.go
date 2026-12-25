@@ -17,7 +17,7 @@ type sessionGroup struct {
 }
 
 // RunSession groups logged commands into activity sessions (a gap over 30 minutes starts a
-// new one) and reports how much of each was proxied.
+// new one) and reports how many commands of each got shorter.
 func RunSession(s *store.Store) string {
 	rows := s.ReadCommands()
 	sorted := append([]store.CommandRow(nil), rows...)
@@ -40,7 +40,7 @@ func RunSession(s *store.Store) string {
 		})
 	}
 	for _, r := range sorted {
-		t, _ := parseTS(r.Timestamp)
+		t, _ := util.ParseTime(r.Timestamp)
 		if len(current) == 0 {
 			current = []store.CommandRow{r}
 		} else if t.Sub(lastT) > 30*time.Minute {
@@ -56,26 +56,25 @@ func RunSession(s *store.Store) string {
 	lines := []string{"Recent sessions:"}
 	for _, sess := range reversed(tail(sessions, 10)) {
 		total := len(sess.rows)
-		proxied, saved := 0, 0
+		shorter, saved := 0, 0
 		for _, r := range sess.rows {
 			if r.NetPct() > 0 {
-				proxied++
+				shorter++
 			}
 			saved += r.Net()
 		}
 		pct := 0.0
 		if total > 0 {
-			pct = float64(proxied) / float64(total) * 100
+			pct = float64(shorter) / float64(total) * 100
 		}
-		lines = append(lines, fmt.Sprintf("  %s   %s proxied (%d/%d commands)   saved %s bytes",
-			formatRange(sess.start, sess.end), util.Pad(util.Percent(pct, 0), 4, true), proxied, total, util.FormatNumber(saved)))
+		lines = append(lines, fmt.Sprintf("  %s   %s shortened (%d of %d commands)   saved %s bytes",
+			formatRange(sess.start, sess.end), util.Pad(util.Percent(pct, 0), 4, true), shorter, total, util.FormatNumber(saved)))
 	}
 
-	// Unproxied commands this week.
-	unprox := newGroups[int]()
+	same := newGroups[int]()
 	for _, r := range sorted {
 		if r.InputBytes > 0 && r.NetPct() <= 0 && util.WithinDays(r.Timestamp, 7) {
-			*unprox.get(r.CmdType) += 1
+			*same.get(r.CmdType) += 1
 		}
 	}
 	type row struct {
@@ -83,7 +82,7 @@ func RunSession(s *store.Store) string {
 		runs    int
 	}
 	var rows2 []row
-	for _, e := range unprox.entries() {
+	for _, e := range same.entries() {
 		rows2 = append(rows2, row{e.key, *e.val})
 	}
 	sort.SliceStable(rows2, func(i, j int) bool { return rows2[i].runs > rows2[j].runs })
@@ -93,26 +92,16 @@ func RunSession(s *store.Store) string {
 		for _, r := range rows2 {
 			parts = append(parts, fmt.Sprintf("%s (×%d)", r.cmdType, r.runs))
 		}
-		lines = append(lines, "", "Unproxied commands this week:", "  "+strings.Join(parts, "   "), "  → Run: tok discover for suggestions")
+		lines = append(lines, "", "Not shortened in the last 7 days:", "  "+strings.Join(parts, "   "))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func formatRange(start, end string) string {
-	s, ok1 := parseTS(start)
-	e, ok2 := parseTS(end)
+	s, ok1 := util.ParseTime(start)
+	e, ok2 := util.ParseTime(end)
 	if !ok1 || !ok2 {
 		return start
 	}
 	return fmt.Sprintf("%s %s-%s", s.Local().Format("Jan 2"), s.Local().Format("15:04"), e.Local().Format("15:04"))
-}
-
-func parseTS(s string) (time.Time, bool) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
 }

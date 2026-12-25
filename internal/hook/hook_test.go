@@ -90,3 +90,66 @@ func TestDebugLogRotates(t *testing.T) {
 		t.Errorf("old log not kept as hook.log.1: %v", err)
 	}
 }
+
+func TestHookCommandsOfTok(t *testing.T) {
+	self := ResolveTokInvocation()
+	for command, want := range map[string]struct {
+		claude, session, any bool
+		program              string
+	}{
+		self + " hook claude":                              {claude: true, any: true},
+		"tok hook claude":                                  {claude: true, any: true, program: "tok"},
+		"/usr/local/bin/tok hook claude":                   {claude: true, any: true, program: "/usr/local/bin/tok"},
+		`"C:/Program Files/tok.exe" hook claude`:           {claude: true, any: true, program: "C:/Program Files/tok.exe"},
+		`C:\bin\TOK.EXE hook claude`:                       {claude: true, any: true, program: `C:\bin\TOK.EXE`},
+		"/tmp/tok-linux-arm64 hook session-start":          {session: true, any: true, program: "/tmp/tok-linux-arm64"},
+		"~/.claude/hooks/tok-rewrite.sh":                   {claude: true, any: true, program: "~/.claude/hooks/tok-rewrite.sh"},
+		"tok hook cursor":                                  {any: true, program: "tok"},
+		"/opt/othertool hook claude":                       {program: "/opt/othertool"},
+		"mytok hook claude":                                {program: "mytok"},
+		"tokens hook claude":                               {program: "tokens"},
+		"/home/me/tok/scripts/rewrite.sh":                  {program: "/home/me/tok/scripts/rewrite.sh"},
+		"npx some-hook claude":                             {program: "npx"},
+		"":                                                 {},
+		"echo 'remember to install the hook claude needs'": {program: "echo"},
+	} {
+		if got := IsClaudeHook(command); got != want.claude {
+			t.Errorf("IsClaudeHook(%q) = %v", command, got)
+		}
+		if got := IsTokHook(command, "session-start"); got != want.session {
+			t.Errorf("IsTokHook(%q, session-start) = %v", command, got)
+		}
+		if got := IsTokCommand(command); got != want.any {
+			t.Errorf("IsTokCommand(%q) = %v", command, got)
+		}
+		if got := Program(command); want.program != "" && got != want.program {
+			t.Errorf("Program(%q) = %q, want %q", command, got, want.program)
+		}
+	}
+}
+
+func TestReadRegistered(t *testing.T) {
+	dir := t.TempDir()
+	if found, err := ReadRegistered(dir); err != nil || found != (Registered{}) {
+		t.Errorf("without settings: %+v, %v", found, err)
+	}
+	for text, want := range map[string]Registered{
+		"": {}, "{}": {},
+		"\xef\xbb\xbf" + `{"hooks": {
+			"PreToolUse": [{"matcher": "Edit", "hooks": [{"command": "lint hook claude"}]}, {"matcher": "Bash", "hooks": [{"command": "tok hook claude"}]}],
+			"SessionStart": [{"hooks": [{"command": "echo hi"}, {"command": "tok hook session-start"}]}]}}`: {"tok hook claude", "tok hook session-start"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := ReadRegistered(dir); err != nil || found != want {
+			t.Errorf("%s\ngives %+v, %v", text, found, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{\n\"hooks\": {},\n}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegistered(dir); err == nil || !strings.Contains(err.Error(), "settings.json: line 3 is not valid JSON") {
+		t.Errorf("broken settings: %v", err)
+	}
+}

@@ -111,3 +111,29 @@ func TestRunKeepsWildcardsForPosixPrograms(t *testing.T) {
 		}
 	}
 }
+
+// Git Bash can run a script without an extension, and give one an argument with a line break.
+// Windows can't do either.
+func TestUnfit(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	bin := inFolder(t, map[string]string{"shim.cmd": "@echo %*", "script": "#!/bin/sh\n"})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, c := range []struct {
+		program string
+		args    []string
+		want    bool
+	}{
+		{"./script", nil, true},
+		{"./shim", nil, false},
+		{"shim", []string{"a b"}, false},
+		{"shim", []string{"a\nb"}, true},
+		{"go", []string{"a\nb"}, false},
+	} {
+		if got := Unfit(c.program, c.args); got != c.want {
+			t.Errorf("Unfit(%s, %q) = %v", c.program, c.args, got)
+		}
+	}
+	if r := Run("shim", []string{"a\nb"}); r.ExitCode != 126 || !strings.Contains(r.Stderr, "Run it without tok") {
+		t.Errorf("exit %d, %q", r.ExitCode, r.Stderr)
+	}
+}

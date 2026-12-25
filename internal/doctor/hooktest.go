@@ -2,10 +2,12 @@ package doctor
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/hook"
+	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
 type hookCase struct {
@@ -30,13 +32,13 @@ var hookCases = []hookCase{
 	{"passes non-Bash tools through", `{"tool_name":"Read","tool_input":{"command":""}}`, "", true},
 }
 
-// RunHookTest exercises the Claude hook's decision logic in-process against a fixed battery
-// of cases and returns a report plus a process exit code (non-zero on any failure). hookPath
-// is informational (the logic runs in-process regardless).
-func RunHookTest(hookPath string) (string, int) {
-	command := hookPath
+// RunHookTest sends a fixed set of commands through the logic of the Claude Code hook and
+// reports the answers. The exit code is 1 when one of them is wrong.
+func RunHookTest() (string, int) {
+	registered, err := hook.ReadRegistered(util.ClaudeDir())
+	command := registered.PreToolUse
 	if command == "" {
-		command = firstNonEmpty(hook.ReadRegisteredClaudeCommand(), hook.ClaudeHookCommand())
+		command = hook.ClaudeHookCommand()
 	}
 	lines := []string{"Testing hook: " + command, ""}
 	passed, failed := 0, 0
@@ -55,18 +57,16 @@ func RunHookTest(hookPath string) (string, int) {
 
 	lines = append(lines, "", strconv.Itoa(passed)+" passed, "+strconv.Itoa(failed)+" failed")
 	if failed > 0 {
-		lines = append(lines, "",
-			"If tests fail, check that:",
-			"  1. tok is on PATH (run: which tok  or  where tok)",
-			"  2. The registered hook command matches your tok install (re-run: tok init --claude)")
-	} else {
-		lines = append(lines, "Hook is wired up correctly. Restart your AI tool if you haven't already.")
+		lines = append(lines, "", "tok's hook logic doesn't work as it should. Install the latest version of tok.")
 	}
-
-	if cmd := hook.ReadRegisteredClaudeCommand(); cmd != "" {
-		lines = append(lines, "", "Registered: ~/.claude/settings.json PreToolUse runs `"+cmd+"`")
-	} else {
-		lines = append(lines, "", "Note: no tok hook registered in ~/.claude/settings.json - run: tok init --claude")
+	settings := tildify(filepath.Join(util.ClaudeDir(), "settings.json"))
+	switch {
+	case err != nil:
+		lines = append(lines, "", "Can't tell whether Claude Code runs the hook: "+err.Error())
+	case registered.PreToolUse == "":
+		lines = append(lines, "", "Claude Code doesn't run the hook, since "+settings+" doesn't list it. Run: tok init --claude")
+	default:
+		lines = append(lines, "", "Claude Code runs the hook, as listed in "+settings+".")
 	}
 
 	exitCode := 0

@@ -39,17 +39,17 @@ func BuildAntigravityHookOutput(payload string) string {
 		return noop
 	}
 	cmd := obj.ToolCall.Args.CommandLine
-	outcome := registry.RewriteCommand(cmd)
-	if (outcome.Kind != "allow" && outcome.Kind != "ask") || outcome.Rewritten == "" || outcome.Rewritten == cmd {
+	rewritten, ok := rewrite(cmd, registry.Options{})
+	if !ok {
 		return noop
 	}
-	answer := map[string]any{"overwrite": map[string]any{"CommandLine": outcome.Rewritten}}
+	answer := map[string]any{"overwrite": map[string]any{"CommandLine": rewritten}}
 	for _, root := range obj.WorkspacePaths {
 		cwd := obj.ToolCall.Args.Cwd
 		if cwd == "" {
 			cwd = root
 		}
-		if outcome.Kind == "allow" && plainLine.MatchString(cmd) && runsUnasked(cmd, cwd, root, nil) {
+		if plainLine.MatchString(cmd) && runsUnasked(cmd, cwd, root, nil) {
 			answer["decision"] = "allow"
 			break
 		}
