@@ -171,7 +171,7 @@ func setCursorGuard(cfg *object) error {
 		cfg.set("version", 1)
 	}
 	cfg.set("hooks", hooks)
-	entry := newObject("command", hook.ResolveTokInvocation()+" hook cursor")
+	entry := newObject("command", util.SelfPath()+" hook cursor")
 	return setHook(hooks, "beforeShellExecution", entry, isCursorGuard)
 }
 
@@ -204,7 +204,7 @@ func setWindsurfGuard(cfg *object) error {
 		return err
 	}
 	cfg.set("hooks", hooks)
-	command := hook.ResolveTokInvocation() + " hook windsurf"
+	command := util.SelfPath() + " hook windsurf"
 	// PowerShell takes a path in quotes for a text, unless it follows an ampersand.
 	return setHook(hooks, "pre_run_command", newObject("command", command, "powershell", "& "+command), isWindsurfGuard)
 }
@@ -222,7 +222,7 @@ func isWindsurfGuard(command string) bool { return hook.IsTokHook(command, "wind
 // setAntigravityHook adds the hook that rewrites commands in Antigravity, whose hooks are
 // under a name of their own.
 func setAntigravityHook(cfg *object) error {
-	command := hook.ResolveTokInvocation() + " hook antigravity"
+	command := util.SelfPath() + " hook antigravity"
 	run := newObject("type", "command", "command", command, "timeout", 30)
 	entry := newObject("matcher", "run_command", "hooks", []any{run})
 	cfg.set("tok", newObject("PreToolUse", []any{entry}))

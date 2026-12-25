@@ -22,7 +22,7 @@ func BuildWindsurfGuard(payload string) (msg string, block bool) {
 		return "", false
 	}
 	cmd := obj.ToolInfo.CommandLine
-	rewritten, ok := rewrite(cmd, registry.Options{})
+	rewritten, ok := rewrite(cmd, registry.Options{}, true)
 	if !ok {
 		return "", false
 	}

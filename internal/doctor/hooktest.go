@@ -105,8 +105,9 @@ func checkOutcome(c hookCase, stdout string) (bool, string) {
 		if updated == nil {
 			return false, "no updatedInput.command in hook output (wrong protocol shape)"
 		}
-		if !strings.Contains(*updated, c.expectRewriteContains) {
-			return false, `expected to contain "` + c.expectRewriteContains + `", got "` + *updated + `"`
+		want := util.SelfName() + strings.TrimPrefix(c.expectRewriteContains, "tok")
+		if !strings.Contains(*updated, want) {
+			return false, `expected to contain "` + want + `", got "` + *updated + `"`
 		}
 		return true, ""
 	}

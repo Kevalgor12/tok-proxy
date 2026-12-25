@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -134,7 +133,8 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 
 	// A subagent starts with a fresh context and has not seen what earlier commands printed,
 	// so its commands skip the output cache.
-	rewritten, ok := rewrite(command, registry.Options{Markers: true, NoCache: obj.AgentID != ""})
+	cursor := obj.ToolName == "Shell"
+	rewritten, ok := rewrite(command, registry.Options{Markers: true, NoCache: obj.AgentID != ""}, cursor)
 	if !ok {
 		return "", false
 	}
@@ -143,7 +143,6 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 	if err != nil {
 		return "", false // a rule tok can't read may cover this command
 	}
-	cursor := obj.ToolName == "Shell"
 	if cursor {
 		// Claude Code's allow rules don't speak for Cursor, which has its own.
 		rules.allow, rules.projectAllow = nil, nil
@@ -189,8 +188,13 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 	return out, true
 }
 
-// rewrite is registry.Rewrite for a command that an agent is about to run.
-func rewrite(command string, opts registry.Options) (string, bool) {
+// rewrite is registry.Rewrite for a command that an agent is about to run. With anyShell, the
+// shell may be PowerShell, which doesn't run a program whose name is in quotes.
+func rewrite(command string, opts registry.Options, anyShell bool) (string, bool) {
+	opts.Tok = util.SelfName()
+	if anyShell && runtime.GOOS == "windows" && strings.HasPrefix(opts.Tok, `"`) {
+		return "", false
+	}
 	opts.Unfit = func(program string, args []string) bool { return run.Unfit(nativePath(program), args) }
 	return registry.Rewrite(command, opts)
 }
@@ -206,29 +210,12 @@ func marshalNoEscape(v any) (string, bool) {
 	return strings.TrimRight(buf.String(), "\n"), true
 }
 
-// ResolveTokInvocation is how the hook should call tok - always an absolute path, never
-// bare `tok`. Claude Code runs the hook in a fresh shell (Git Bash on Windows) whose PATH
-// may not include tok's directory, especially under Store/MSIX-packaged hosts. os.Executable
-// is the running binary's absolute path, so the hook works regardless of PATH.
-func ResolveTokInvocation() string {
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		if abs, err := filepath.Abs(exe); err == nil {
-			exe = abs
-		}
-		return shellPath(exe)
-	}
-	if p := whichTokPath(); p != "" {
-		return shellPath(p)
-	}
-	return "tok"
-}
-
 // ClaudeHookCommand is the command string registered in settings.json.
-func ClaudeHookCommand() string { return ResolveTokInvocation() + " hook claude" }
+func ClaudeHookCommand() string { return util.SelfPath() + " hook claude" }
 
 // ClaudeSessionStartCommand is the SessionStart hook: it tags each session's commands and
 // notes compactions, so cache markers never point at output the model no longer has.
-func ClaudeSessionStartCommand() string { return ResolveTokInvocation() + " hook session-start" }
+func ClaudeSessionStartCommand() string { return util.SelfPath() + " hook session-start" }
 
 // tokHookRe matches a command that runs a hook of tok, under tok's own name or that of a
 // release file.
@@ -238,13 +225,13 @@ var tokHookRe = regexp.MustCompile(`(?i)(?:^|[\s"'/\\])tok(?:-(?:windows|macos|l
 // name alone doesn't tell, since other tools have hooks called the same.
 func IsTokHook(command, name string) bool {
 	m := tokHookRe.FindStringSubmatch(command)
-	return (m != nil && m[1] == name) || command == ResolveTokInvocation()+" hook "+name
+	return (m != nil && m[1] == name) || command == util.SelfPath()+" hook "+name
 }
 
 // IsTokCommand reports whether a command runs any hook of tok.
 func IsTokCommand(command string) bool {
 	return tokHookRe.MatchString(command) || oldRewriteRe.MatchString(command) ||
-		strings.HasPrefix(command, ResolveTokInvocation()+" hook ")
+		strings.HasPrefix(command, util.SelfPath()+" hook ")
 }
 
 // Program returns the program that a hook command starts.
@@ -307,31 +294,6 @@ func ReadRegistered(dir string) (found Registered, err error) {
 	return found, nil
 }
 
-func shellPath(p string) string {
-	s := strings.ReplaceAll(p, `\`, "/")
-	if strings.ContainsAny(s, " \t") {
-		return `"` + s + `"`
-	}
-	return s
-}
-
-func whichTokPath() string {
-	prog := "which"
-	if runtime.GOOS == "windows" {
-		prog = "where"
-	}
-	out, err := exec.Command(prog, "tok").Output()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return line
-		}
-	}
-	return ""
-}
-
 // ProbeClaudeHook runs the hook's decision logic on a fake `git status` payload and
 // confirms it rewrites to a tok command. In-process, so the self-check is reliable
 // (a packaged binary re-spawning itself with piped stdin is not).
@@ -350,7 +312,7 @@ func ProbeClaudeHook() (pass bool, rewrite, reason string) {
 	if json.Unmarshal([]byte(out), &parsed) != nil {
 		return false, "", "unexpected hook output"
 	}
-	if rw := parsed.HookSpecificOutput.UpdatedInput.Command; strings.HasPrefix(rw, "tok ") {
+	if rw := parsed.HookSpecificOutput.UpdatedInput.Command; rw == util.SelfName()+" git status" {
 		return true, rw, ""
 	}
 	return false, "", "unexpected hook output"

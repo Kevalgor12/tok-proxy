@@ -39,7 +39,7 @@ func BuildAntigravityHookOutput(payload string) string {
 		return noop
 	}
 	cmd := obj.ToolCall.Args.CommandLine
-	rewritten, ok := rewrite(cmd, registry.Options{})
+	rewritten, ok := rewrite(cmd, registry.Options{}, true)
 	if !ok {
 		return noop
 	}

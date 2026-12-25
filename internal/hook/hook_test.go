@@ -3,8 +3,11 @@ package hook
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
 // The hook reads Claude Code's settings, so tests point it at empty folders.
@@ -17,6 +20,7 @@ func TestMain(m *testing.M) {
 	systemPolicies = func() ([]settings, error) { return nil, nil }
 	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	os.Setenv("CLAUDE_PROJECT_DIR", "")
+	util.SelfName = func() string { return "tok" }
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -29,6 +33,43 @@ func TestBuildClaudeHookOutputRewrites(t *testing.T) {
 	}
 	if !strings.Contains(out, `"command":"tok git status"`) {
 		t.Errorf("missing rewritten command:\n%s", out)
+	}
+}
+
+// When the PATH doesn't lead to tok, the command names it in full.
+func TestHooksWithoutTokOnPath(t *testing.T) {
+	old := util.SelfName
+	defer func() { util.SelfName = old }()
+	name := "/home/me/.local/bin/tok"
+	util.SelfName = func() string { return name }
+
+	const claude, cursor = `{"tool_name":"Bash","tool_input":{"command":"cd a && git status"}}`, `{"tool_name":"Shell","tool_input":{"command":"git status"}}`
+	const antigravity = `{"toolCall":{"args":{"CommandLine":"git status"}}}`
+	if out, _ := BuildClaudeHookOutput(claude); !strings.Contains(out, `"command":"cd a && /home/me/.local/bin/tok git status"`) {
+		t.Errorf("Claude Code: %s", out)
+	}
+	if out, _ := BuildClaudeHookOutput(cursor); !strings.Contains(out, `"command":"/home/me/.local/bin/tok git status"`) {
+		t.Errorf("Cursor: %s", out)
+	}
+	if out := BuildAntigravityHookOutput(antigravity); !strings.Contains(out, `"CommandLine":"/home/me/.local/bin/tok git status"`) {
+		t.Errorf("Antigravity: %s", out)
+	}
+	if msg, block := BuildWindsurfGuard(`{"tool_info":{"command_line":"/home/me/.local/bin/tok git status"}}`); block {
+		t.Errorf("Windsurf's guard blocked the command it asks for: %s", msg)
+	}
+	if pass, _, reason := ProbeClaudeHook(); !pass {
+		t.Error("probe:", reason)
+	}
+
+	// PowerShell takes a name in quotes for text. Claude Code's shell is always a POSIX one.
+	name = `"C:/Users/Jo Doe/.local/bin/tok.exe"`
+	if out, _ := BuildClaudeHookOutput(claude); !strings.Contains(out, `cd a && \"C:/Users/Jo Doe/.local/bin/tok.exe\" git status`) {
+		t.Errorf("Claude Code: %s", out)
+	}
+	_, inCursor := BuildClaudeHookOutput(cursor)
+	inAntigravity := BuildAntigravityHookOutput(antigravity) != "{}"
+	if want := runtime.GOOS != "windows"; inCursor != want || inAntigravity != want {
+		t.Errorf("with a name in quotes: Cursor %v, Antigravity %v, want %v", inCursor, inAntigravity, want)
 	}
 }
 
@@ -92,7 +133,7 @@ func TestDebugLogRotates(t *testing.T) {
 }
 
 func TestHookCommandsOfTok(t *testing.T) {
-	self := ResolveTokInvocation()
+	self := util.SelfPath()
 	for command, want := range map[string]struct {
 		claude, session, any bool
 		program              string

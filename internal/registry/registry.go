@@ -12,6 +12,8 @@ import (
 
 // Options adjust how a command is rewritten.
 type Options struct {
+	// Tok is what the rewritten command calls tok by. Empty stands for "tok".
+	Tok string
 	// Markers says that tok may answer a repeated command with a marker that points back at
 	// the earlier output, as it does in Claude Code.
 	Markers bool
@@ -124,8 +126,12 @@ func rewriteSegment(seg string, opts Options) (string, bool) {
 	if opts.NoCache {
 		flags = "--no-cache " + flags
 	}
+	tok := opts.Tok
+	if tok == "" {
+		tok = "tok"
+	}
 	at := strings.Index(seg, trimmed)
-	return seg[:at] + prefix + "tok " + flags + program + rest + suffix + seg[at+len(trimmed):], true
+	return seg[:at] + prefix + tok + " " + flags + program + rest + suffix + seg[at+len(trimmed):], true
 }
 
 // withoutCache adds --no-cache to a command that runs tok itself, for a caller that has not seen

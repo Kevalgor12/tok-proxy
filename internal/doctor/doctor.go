@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,7 +80,7 @@ func RunDoctor(s *store.Store, cfg config.Config) string {
 }
 
 func checkProgram() check {
-	return check{"ok", "Program", hook.ResolveTokInvocation() + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")", ""}
+	return check{"ok", "Program", util.SelfPath() + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")", ""}
 }
 
 var bashVersionRe = regexp.MustCompile(`version\s+([\d.]+)`)
@@ -120,8 +121,12 @@ func checkTokOnPath() []check {
 		out, err = exec.Command("which", "-a", "tok").Output()
 	}
 	if err != nil || strings.TrimSpace(string(out)) == "" {
+		if slices.ContainsFunc(install.Statuses(), func(s install.Status) bool { return s.Mode == install.Guided }) {
+			return []check{{"warn", "tok on PATH", "not on PATH, so the tools that follow tok's rule can't find it",
+				"add tok's folder to your PATH and restart those tools"}}
+		}
 		return []check{{"ok", "tok on PATH",
-			"not on PATH - fine, hooks call tok by its full path. Add its folder to PATH to run `tok` yourself.", ""}}
+			"not on PATH, which is fine for the hooks: they use its full path. Add its folder to PATH to run `tok` yourself.", ""}}
 	}
 	var found []string
 	for _, l := range strings.Split(string(out), "\n") {

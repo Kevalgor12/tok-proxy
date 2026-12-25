@@ -24,7 +24,7 @@ func BuildCursorHookOutput(payload string) string {
 		return allow
 	}
 
-	rewritten, ok := rewrite(obj.Command, registry.Options{})
+	rewritten, ok := rewrite(obj.Command, registry.Options{}, true)
 	if !ok {
 		return allow
 	}
