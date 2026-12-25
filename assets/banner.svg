@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" role="img" aria-labelledby="t d">
-<title id="t">tok, the Token Output Kompressor</title>
+<title id="t">tok, the Terminal Output Kompressor</title>
 <desc id="d">A long printout of 104 lines of test output, and in front of it a small ticket with the few lines that tok keeps: the failed test.</desc>
 <style>
 text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Arial,sans-serif}
@@ -48,7 +48,7 @@ text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Aria
 <path d="M322 54V181M382 98L326 143M344 131L388 181"/>
 </g>
 <g transform="translate(226 137)"><circle r="59" fill="#ffd60a"/><circle r="59" fill="none" stroke="#e0a800" stroke-width="5" stroke-dasharray="5 6.58"/><circle r="28" fill="#1f3bff"/><path d="M-41 -20A46 46 0 0 1 -12 -44" fill="none" stroke="#fff3b0" stroke-width="7" stroke-linecap="round"/></g>
-<text class="name" x="51" y="233"><tspan>T</tspan>oken <tspan>O</tspan>utput <tspan>K</tspan>ompressor</text>
+<text class="name" x="51" y="233"><tspan>T</tspan>erminal <tspan>O</tspan>utput <tspan>K</tspan>ompressor</text>
 <g fill="#fff" font-weight="800" font-size="37"><text x="50" y="286">Long output in.</text><text x="50" y="328">Short answer out.</text></g>
 <g fill="#dfe4ff" font-size="19"><text x="51" y="364">104 lines of test output became 7,</text><text x="51" y="388">and the failure is still there.</text></g>
 </g>

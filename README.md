@@ -1,4 +1,4 @@
-<h1 align="center"><img src="assets/banner.svg" alt="tok, the Token Output Kompressor. Long output in, short answer out." width="100%"></h1>
+<h1 align="center"><img src="assets/banner.svg" alt="tok, the Terminal Output Kompressor. Long output in, short answer out." width="100%"></h1>
 
 <p align="center">
 <b>Your AI coding assistant reads every line a command prints, and you pay for each one.</b><br>
@@ -21,7 +21,7 @@ tok runs the real command, cuts the noise, and hands back the part that matters.
 <a href="#license">License</a>
 </p>
 
-**tok** is short for **T**oken **O**utput **K**ompressor, and that is the whole job. Long output costs money and fills the context window, and most of it is noise. tok is one small program that keeps it out. No account, no server, no telemetry: tok never sends your commands or their output anywhere. Your own terminal works as before, because tok only touches the commands the assistant runs.
+**tok** is short for **T**erminal **O**utput **K**ompressor. What a command prints becomes input for the model, so long output costs you input tokens and fills the context window, and most of it is noise. tok is one small program that keeps it out. It doesn't touch what the model writes back. No account, no server, no telemetry: tok never sends your commands or their output anywhere. Your own terminal works as before, because tok only touches the commands the assistant runs.
 
 ## Install
 
