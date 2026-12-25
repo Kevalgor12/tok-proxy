@@ -178,8 +178,14 @@ func TestKwargHelpers(t *testing.T) {
 		t.Error("hasFlag graph")
 	}
 	for in, want := range map[string]string{
-		"": "", "--daily": "", "--export json": "json", "--export=csv": "csv",
-		"--export xml": "bad", "--export": "bad", "--export=": "bad", "--export --daily": "bad",
+		"":                 "",
+		"--daily":          "",
+		"--export json":    "json",
+		"--export=csv":     "csv",
+		"--export xml":     "bad",
+		"--export":         "bad",
+		"--export=":        "bad",
+		"--export --daily": "bad",
 	} {
 		got, ok := oneOf(strings.Fields(in), "export", "json", "csv")
 		if ok != (want != "bad") || ok && got != want {

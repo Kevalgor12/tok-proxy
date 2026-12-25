@@ -26,7 +26,7 @@ jobs:
           go-version: stable
       - name: Verify formatting
         if: runner.os != 'Windows'
-        run: test -z "$(gofmt -l internal cmd)" || (echo 'run gofmt -w internal cmd' && gofmt -l internal cmd && exit 1)
+        run: test -z "$(gofmt -l internal cmd)" || (echo 'run gofmt -w internal cmd' && gofmt -d internal cmd && exit 1)
       - name: Vet
         run: go vet ./...
       - name: Test
