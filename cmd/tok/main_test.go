@@ -246,12 +246,13 @@ func tok(args ...string) (out string, code int) {
 func TestBadOptions(t *testing.T) {
 	home(t)
 	for args, want := range map[string]string{
-		"gain --format csv":                         "usage: tok gain",
-		"stats --export xml":                        "usage: tok stats",
-		"stats --model":                             "usage: tok stats",
-		"stats --model --daily":                     "usage: tok stats",
-		"econ --export":                             "usage: tok econ",
-		"usage ingest":                              "usage: tok usage ingest",
+		"gain --format csv":     "usage: tok gain",
+		"stats --export xml":    "usage: tok stats",
+		"stats --model":         "usage: tok stats",
+		"stats --model --daily": "usage: tok stats",
+		"econ --export":         "usage: tok econ",
+		"usage ingest":          "usage: tok usage ingest",
+
 		"usage ingest --claude-code --since monday": "--since wants a day",
 		"usage ingest --claude-code --since":        "usage: tok usage ingest",
 		"usage log --input 5":                       "usage: tok usage log",
