@@ -83,29 +83,18 @@ func TestFormatGitStatusCapsEntries(t *testing.T) {
 	}
 }
 
-func TestGroupTscErrors(t *testing.T) {
-	raw := "src/a.ts(1,2): error TS2304: Cannot find name 'x'.\nsrc/a.ts(5,1): error TS2304: Cannot find name 'y'.\n"
-	got := groupTscErrors(raw, false)
-	if !strings.Contains(got, "src/a.ts: 2 errors") || !strings.Contains(got, "TS2304 (×2)") {
-		t.Errorf("tsc = %q", got)
-	}
-	if s := groupTscErrors("", false); s != "✓ no errors" {
-		t.Errorf("no errors = %q", s)
-	}
-}
-
 func TestGroupGrepMatches(t *testing.T) {
 	raw := "src/a.go:3:\tfoo := 1\nsrc/a.go:9:\treturn foo\nb.go:1:foo()\nBinary file c.bin matches\n"
-	got := groupGrepMatches(raw, false, 100)
+	got := groupGrepMatches(raw, false, 100, nil)
 	want := "src/a.go\n  3: foo := 1\n  9: return foo\nb.go\n  1: foo()\nBinary file c.bin matches"
 	if got != want {
 		t.Errorf("grouped =\n%s\nwant\n%s", got, want)
 	}
-	if s := groupGrepMatches("", false, 100); s != "" {
+	if s := groupGrepMatches("", false, 100, nil); s != "" {
 		t.Errorf("no matches = %q, want empty so the caller shows raw output", s)
 	}
 	// Windows paths keep their drive colon.
-	if s := groupGrepMatches(`C:\repo\a.go:12:x`, false, 100); s != "C:\\repo\\a.go\n  12: x" {
+	if s := groupGrepMatches(`C:\repo\a.go:12:x`, false, 100, nil); s != "C:\\repo\\a.go\n  12: x" {
 		t.Errorf("windows path = %q", s)
 	}
 }
@@ -121,5 +110,41 @@ func TestHandleCatStripsComments(t *testing.T) {
 	}
 	if !strings.Contains(res.Filtered, "package x") {
 		t.Errorf("code dropped: %q", res.Filtered)
+	}
+}
+
+func TestFileCommands(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		f := filepath.Join(dir, name)
+		if err := os.WriteFile(f, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	empty, one, two := write("empty.txt", ""), write("one.md", "# Title\n\n\n\n#fff\n"), write("two.json", "\ufeff{\"a\": 1}")
+	broken, gone := write("broken.json", "{\"a\": secret"), filepath.Join(dir, "gone")
+	cfg := config.Defaults()
+	for _, c := range []struct {
+		name string
+		got  Result
+		want string
+		exit int
+	}{
+		{"empty file", HandleCat([]string{empty}, false, cfg), "(empty file)", 0},
+		{"markdown", HandleCat([]string{one}, false, cfg), "# Title\n\n\n\n#fff", 0},
+		{"missing file", HandleCat([]string{gone}, false, cfg), "cannot read: " + gone, 1},
+		{"no file", HandleCat(nil, false, cfg), "usage: tok cat <file>...", 2},
+		{"two files", HandleCat([]string{empty, one}, false, cfg), "==> " + empty + " <==\n(empty file)\n==> " + one + " <==\n# Title\n\n\n\n#fff", 0},
+		{"json with a byte order mark", HandleJson([]string{two}), "{\n  \"a\": \"number\"\n}", 0},
+		{"broken json", HandleJson([]string{broken}), "invalid JSON: " + broken, 1},
+		{"smart on an empty file", HandleSmart([]string{empty}), "(empty file)", 0},
+	} {
+		if c.got.Filtered != c.want || c.got.Exit != c.exit {
+			t.Errorf("%s: exit %d, %q, want %q", c.name, c.got.Exit, c.got.Filtered, c.want)
+		}
+	}
+	if !HandleJson([]string{broken}).Private {
+		t.Error("the values of a broken JSON file may be shown")
 	}
 }

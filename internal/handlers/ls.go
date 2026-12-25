@@ -6,13 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
-	"github.com/Kevalgor12/tok-proxy/internal/run"
 )
 
 // ---- ls --------------------------------------------------------------------
@@ -24,16 +24,16 @@ import (
 // Git's tools on PATH) it lists the directory itself.
 func HandleLs(args []string, ultra bool, cfg config.Config) Result {
 	maxEntries := cfg.Filters.Ls.MaxEntries
-	if maxEntries <= 0 {
-		maxEntries = 60
-	}
 	if _, err := exec.LookPath("ls"); err != nil {
 		start := time.Now()
 		filtered, raw, exit := lsBuiltin(args, ultra, maxEntries)
 		return Result{Filtered: filtered, Exit: exit, Raw: raw, CmdType: "ls", ExecMs: since(start)}
 	}
-	r := run.Run("ls", args)
+	r := execute("ls", args)
 	raw := combined(r)
+	if strings.TrimSpace(raw) == "" && r.ExitCode == 0 {
+		return finalize("(empty)", r, raw, "ls")
+	}
 	if strings.TrimSpace(r.Stdout) == "" {
 		return finalize("", r, raw, "ls")
 	}
@@ -41,7 +41,12 @@ func HandleLs(args []string, ultra bool, cfg config.Config) Result {
 	for _, d := range cfg.NoiseDirectories {
 		noise[d] = true
 	}
-	filtered := compactLs(r.Stdout, ultra, maxEntries, noise)
+	for _, name := range positionals(args) {
+		for _, part := range pathParts(name) {
+			delete(noise, part) // the caller wants to see this one
+		}
+	}
+	filtered := firstNonEmpty(compactLs(r.Stdout, ultra, maxEntries, noise), "(empty)")
 	if errText := strings.TrimSpace(r.Stderr); errText != "" {
 		filtered += "\n" + errText
 	}
@@ -49,9 +54,8 @@ func HandleLs(args []string, ultra bool, cfg config.Config) Result {
 }
 
 type lsEntry struct {
-	name  string // display form: "dir/", "link -> target", or "file  1.2K"
-	ext   string // grouping key for the summary of entries that don't fit
-	isDir bool
+	name string // display form: "dir/", "link -> target", or "file  1.2K"
+	ext  string // grouping key for the summary of entries that don't fit
 }
 
 type lsSection struct {
@@ -117,12 +121,15 @@ func compactLs(out string, ultra bool, maxEntries int, noise map[string]bool) st
 func parseLsLine(line string) (lsEntry, bool) {
 	if m := lsLongRe.FindStringSubmatch(line); m != nil {
 		kind, size, name := m[1], m[2], m[3]
+		if kind == "d" {
+			name = strings.TrimSuffix(name, "/") // ls -F has added one
+		}
 		if name == "." || name == ".." {
 			return lsEntry{}, false
 		}
 		switch kind {
 		case "d":
-			return lsEntry{name: name + "/", ext: "dirs", isDir: true}, true
+			return lsEntry{name: name + "/", ext: "dirs"}, true
 		case "l":
 			return lsEntry{name: name, ext: extOf(strings.SplitN(name, " -> ", 2)[0])}, true
 		default:
@@ -134,7 +141,7 @@ func parseLsLine(line string) (lsEntry, bool) {
 		return lsEntry{}, false
 	}
 	if strings.HasSuffix(name, "/") {
-		return lsEntry{name: name, ext: "dirs", isDir: true}, true
+		return lsEntry{name: name, ext: "dirs"}, true
 	}
 	return lsEntry{name: name, ext: extOf(name)}, true
 }
@@ -202,8 +209,12 @@ func extOf(name string) string {
 	return "no ext"
 }
 
+func pathParts(path string) []string {
+	return strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+}
+
 func underNoiseDir(path string, noise map[string]bool) bool {
-	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+	for _, part := range pathParts(path) {
 		if noise[part] {
 			return true
 		}
@@ -216,7 +227,7 @@ func summarizeNoise(paths []string, noise map[string]bool) string {
 	seen := map[string]bool{}
 	var names []string
 	for _, p := range paths {
-		for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		for _, part := range pathParts(p) {
 			if noise[part] && !seen[part] {
 				seen[part] = true
 				names = append(names, part)
@@ -312,13 +323,13 @@ func lsBuiltin(args []string, ultra bool, maxEntries int) (filtered, raw string,
 		blocks = append(blocks, errs...)
 		return strings.Join(blocks, "\n\n")
 	}
-	return render(maxEntries), render(1 << 30), exit
+	return firstNonEmpty(render(maxEntries), "(empty)"), render(1 << 30), exit
 }
 
 func builtinEntry(name string, info os.FileInfo, long bool) lsEntry {
 	switch {
 	case info.IsDir():
-		return lsEntry{name: name + "/", ext: "dirs", isDir: true}
+		return lsEntry{name: name + "/", ext: "dirs"}
 	case long:
 		return lsEntry{name: name + "  " + humanSize(strconv.FormatInt(info.Size(), 10)), ext: extOf(name)}
 	default:
@@ -332,30 +343,73 @@ func builtinEntry(name string, info os.FileInfo, long bool) lsEntry {
 // directories skipped, and folders with many files collapsed to a count. It is an explicit
 // command (nothing rewrites to it), so it records no savings.
 func HandleTree(args []string, ultra bool, cfg config.Config) Result {
-	target := firstPositional(args, ".")
 	start := time.Now()
+	target, options, ok := treeArgs(args)
+	if !ok {
+		msg := "usage: tok tree [-L LEVELS] [-I PATTERN] [folder]"
+		return Result{Filtered: msg, Exit: 2, Raw: msg, CmdType: "tree", ExecMs: since(start)}
+	}
+	if options.levels > 0 {
+		cfg.Filters.Ls.MaxDepth = options.levels - 1
+	}
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		msg := fmt.Sprintf("tree: '%s' is not a directory", target)
 		return Result{Filtered: msg, Exit: 2, Raw: msg, CmdType: "tree", ExecMs: since(start)}
 	}
-	out := formatTree(target, ultra, cfg)
+	out := formatTree(target, ultra, cfg, options.hidden)
 	return Result{Filtered: out, Exit: 0, Raw: out, CmdType: "tree", ExecMs: since(start)}
 }
+
+type treeOptions struct {
+	levels int
+	hidden []string // patterns of names to leave out
+}
+
+// treeArgs reads the arguments of tree. It isn't ok with one that tok doesn't know, such as an
+// option that would change what tree shows.
+func treeArgs(args []string) (folder string, options treeOptions, ok bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-L" && i+1 < len(args):
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 {
+				return "", options, false
+			}
+			options.levels = n
+		case a == "-I" && i+1 < len(args):
+			i++
+			options.hidden = append(options.hidden, strings.Split(args[i], "|")...)
+		case strings.HasPrefix(a, "-") || folder != "":
+			return "", options, false
+		default:
+			folder = a
+		}
+	}
+	return firstNonEmpty(folder, "."), options, true
+}
+
+const maxTreeFiles = 5 // a folder with more files shows only how many there are
 
 type treeNode struct {
 	name      string
 	isDir     bool
 	fileCount int
 	children  []*treeNode
+	closed    bool // too deep to look into
 }
 
-func formatTree(dirPath string, ultra bool, cfg config.Config) string {
-	noise := map[string]bool{}
-	for _, d := range cfg.NoiseDirectories {
-		noise[d] = true
+func formatTree(dirPath string, ultra bool, cfg config.Config, hidden []string) string {
+	leaveOut := func(e os.DirEntry) bool {
+		return e.IsDir() && slices.Contains(cfg.NoiseDirectories, e.Name()) || slices.ContainsFunc(hidden, func(pattern string) bool {
+			match, _ := filepath.Match(pattern, e.Name())
+			return match
+		})
 	}
 	maxDepth := cfg.Filters.Ls.MaxDepth
 	totalFiles, totalDirs := 0, 0
+	skipped := map[string]bool{}
 
 	var walk func(p string, depth int) *treeNode
 	walk = func(p string, depth int) *treeNode {
@@ -365,6 +419,7 @@ func formatTree(dirPath string, ultra bool, cfg config.Config) string {
 		}
 		node := &treeNode{name: name, isDir: true}
 		if depth > maxDepth {
+			node.closed = true
 			return node
 		}
 		entries, err := os.ReadDir(p)
@@ -374,11 +429,11 @@ func formatTree(dirPath string, ultra bool, cfg config.Config) string {
 		var files, dirs []os.DirEntry
 		for _, e := range entries {
 			switch {
+			case leaveOut(e):
+				skipped[e.Name()] = true
 			case e.IsDir():
-				if !noise[e.Name()] {
-					dirs = append(dirs, e)
-				}
-			case e.Type().IsRegular():
+				dirs = append(dirs, e)
+			default:
 				files = append(files, e)
 			}
 		}
@@ -388,9 +443,13 @@ func formatTree(dirPath string, ultra bool, cfg config.Config) string {
 			totalDirs++
 			node.children = append(node.children, walk(filepath.Join(p, d.Name()), depth+1))
 		}
-		if len(files) <= 5 {
+		if len(files) <= maxTreeFiles {
 			for _, f := range files {
-				node.children = append(node.children, &treeNode{name: f.Name()})
+				name := f.Name()
+				if target, err := os.Readlink(filepath.Join(p, name)); err == nil && !f.Type().IsRegular() {
+					name += " -> " + target
+				}
+				node.children = append(node.children, &treeNode{name: name})
 			}
 		}
 		return node
@@ -401,18 +460,20 @@ func formatTree(dirPath string, ultra bool, cfg config.Config) string {
 		var items []string
 		extra := 0
 		for _, c := range root.children {
-			if c.isDir {
-				if len(items) < 6 {
-					items = append(items, fmt.Sprintf("%s/%d", c.name, c.fileCount))
-				} else {
-					extra++
-				}
-			} else if len(items) < 6 {
+			switch {
+			case len(items) == 6:
+				extra++
+			case c.isDir:
+				items = append(items, fmt.Sprintf("%s/%d", c.name, c.fileCount))
+			default:
 				items = append(items, c.name)
 			}
 		}
+		if root.fileCount > maxTreeFiles {
+			extra += root.fileCount
+		}
 		if extra > 0 {
-			items = append(items, fmt.Sprintf("[+%d dirs]", extra))
+			items = append(items, fmt.Sprintf("[+%d more]", extra))
 		}
 		return strings.Join(items, " ")
 	}
@@ -423,10 +484,31 @@ func formatTree(dirPath string, ultra bool, cfg config.Config) string {
 			rootName = abs
 		}
 	}
-	lines := []string{rootName + "/"}
+	root.name = strings.TrimSuffix(rootName, "/")
+	lines := []string{treeFolder(root)}
 	renderTree(root, "", &lines)
-	lines = append(lines, "", fmt.Sprintf("Total: %d files in %d directories", totalFiles, totalDirs))
+	total := fmt.Sprintf("Total: %d files in %d directories", totalFiles, totalDirs)
+	if len(skipped) > 0 {
+		names := make([]string, 0, len(skipped))
+		for name := range skipped {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		total += ", without " + strings.Join(names, ", ")
+	}
+	lines = append(lines, "", total)
 	return strings.Join(lines, "\n")
+}
+
+// treeFolder is the line of a folder. It counts the files that are not listed below it.
+func treeFolder(node *treeNode) string {
+	switch {
+	case node.closed:
+		return node.name + "/ ..."
+	case node.fileCount > maxTreeFiles:
+		return fmt.Sprintf("%s/ (%d files)", node.name, node.fileCount)
+	}
+	return node.name + "/"
 }
 
 func renderTree(node *treeNode, prefix string, lines *[]string) {
@@ -436,14 +518,11 @@ func renderTree(node *treeNode, prefix string, lines *[]string) {
 		if last {
 			branch, nextPrefix = "└─", prefix+"   "
 		}
-		switch {
-		case child.isDir && child.fileCount > 5:
-			*lines = append(*lines, fmt.Sprintf("%s%s %s/ (%d files)", prefix, branch, child.name, child.fileCount))
-		case child.isDir:
-			*lines = append(*lines, fmt.Sprintf("%s%s %s/", prefix, branch, child.name))
-			renderTree(child, nextPrefix, lines)
-		default:
-			*lines = append(*lines, fmt.Sprintf("%s%s %s", prefix, branch, child.name))
+		name := child.name
+		if child.isDir {
+			name = treeFolder(child)
 		}
+		*lines = append(*lines, prefix+branch+" "+name)
+		renderTree(child, nextPrefix, lines)
 	}
 }

@@ -148,17 +148,3 @@ func ShortHash(input string) string {
 	sum := sha1.Sum([]byte(input))
 	return hex.EncodeToString(sum[:])[:16]
 }
-
-// Unique returns the input with duplicates removed, preserving first-seen order.
-func Unique[T comparable](in []T) []T {
-	seen := make(map[T]struct{}, len(in))
-	out := make([]T, 0, len(in))
-	for _, v := range in {
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	return out
-}

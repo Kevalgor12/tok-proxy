@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,12 +14,13 @@ import (
 // ---- unified diff compaction ----------------------------------------------------
 
 const (
-	patchContext  = 1   // context lines kept around each change
+	patchContext  = 1   // context lines kept around each change, unless the caller asks for more
 	patchClipLine = 200 // characters kept of a long diff line
 )
 
 type patchHunk struct {
 	oldStart, newStart int
+	oldLeft, newLeft   int      // lines still to come on each side while parsing
 	section            string   // the text after the closing @@, usually the enclosing function
 	lines              []string // body lines, each starting with ' ', '+', '-', or '\'
 }
@@ -31,7 +33,9 @@ type patchFile struct {
 	hidden           bool // lock or generated file: counts only
 	binary           bool
 	renamedFrom      string
+	copied           bool // from renamedFrom, which is still there
 	sawDiffHeader    bool
+	unnamed          bool // the first line of the file doesn't say its name for certain
 	sawPlusMinusPair bool
 }
 
@@ -42,23 +46,25 @@ type patchItem struct {
 }
 
 var (
-	diffGitRe     = regexp.MustCompile(`^diff --git (?:"?a/(.+?)"?) (?:"?b/(.+?)"?)$`)
 	diffCmdRe     = regexp.MustCompile(`^diff (?:-\S+\s+)*\S+\s+(\S+)$`)
 	hunkHeaderRe  = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
+	binaryRe      = regexp.MustCompile(`^Binary files (.+) and (.+) differ$`)
+	contextDiffRe = regexp.MustCompile(`(?m)^\*{15}`)
+	mergeDiffRe   = regexp.MustCompile(`(?m)^diff --(?:cc|combined) `)
 	patchCommitRe = regexp.MustCompile(`^commit ([0-9a-f]{7,40})(.*)$`)
 	lockFileRe    = regexp.MustCompile(`(?i)(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|go\.sum|Cargo\.lock|Gemfile\.lock|poetry\.lock|composer\.lock|Pipfile\.lock|uv\.lock)$`)
 	generatedRe   = regexp.MustCompile(`(?i)\.(min\.js|min\.css|map)$`)
 )
 
 // compactPatch shortens unified diff output (git diff, git show, git log -p, diff -u) while
-// keeping every changed line. Each change keeps one line of context, with hunk headers
+// keeping every changed line. Each change keeps a few lines of context, with hunk headers
 // recomputed so line numbers stay right; the diff/index/---/+++ lines become one header per
 // file; lock and generated files show counts only; long lines are clipped. Output stops at
 // maxLines, listing the files that did not fit. It returns "" when raw holds no patch.
-func compactPatch(raw string, maxLines int) string {
-	clean := util.StripAnsi(raw)
-	if strings.Contains(clean, "diff --cc ") || strings.Contains(clean, "diff --combined ") {
-		return "" // merge diffs have two-column prefixes; show them as they are
+func compactPatch(raw string, maxLines, context int) string {
+	clean := util.StripColors(raw) // a changed line may hold a carriage return
+	if mergeDiffRe.MatchString(clean) || contextDiffRe.MatchString(clean) {
+		return "" // merge and context diffs have other prefixes; show them as they are
 	}
 	items, files := parsePatch(clean)
 	if len(files) == 0 {
@@ -87,7 +93,7 @@ func compactPatch(raw string, maxLines int) string {
 	for idx, it := range items {
 		if it.file == nil {
 			if len(out) >= maxLines {
-				if rest := patchRemainder(items[idx:]); rest != "" {
+				if rest := patchRemainder(items[idx:], context); rest != "" {
 					out = append(out, rest)
 				}
 				return strings.Join(out, "\n")
@@ -96,20 +102,20 @@ func compactPatch(raw string, maxLines int) string {
 			continue
 		}
 		f := it.file
-		block := renderPatchFile(f)
+		block := renderPatchFile(f, context)
 		if len(out)+len(block) > maxLines {
 			room := maxLines - len(out)
 			if room >= 3 {
 				// Show what fits of this file, then account for the rest.
 				out = append(out, block[:room]...)
 				shownBody := room - 1
-				rest := patchRemainder(items[idx+1:])
+				rest := patchRemainder(items[idx+1:], context)
 				note := fmt.Sprintf("[+%d more lines in %s]", len(block)-1-shownBody, f.name)
 				if rest != "" {
 					note = fmt.Sprintf("[+%d more lines in %s; %s]", len(block)-1-shownBody, f.name, strings.Trim(rest, "[]"))
 				}
 				out = append(out, note)
-			} else if rest := patchRemainder(items[idx:]); rest != "" {
+			} else if rest := patchRemainder(items[idx:], context); rest != "" {
 				out = append(out, rest)
 			}
 			return strings.Join(out, "\n")
@@ -137,22 +143,30 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 	for _, line := range strings.Split(clean, "\n") {
 		line = strings.TrimRight(line, "\r")
 
-		if m := diffGitRe.FindStringSubmatch(line); m != nil {
-			startFile(m[2])
-			cur.sawDiffHeader = true
-			if m[1] != m[2] {
-				cur.renamedFrom = m[1]
+		if hunk != nil && (hunk.oldLeft > 0 || hunk.newLeft > 0 || strings.HasPrefix(line, "\\")) {
+			if line == "" {
+				line = " " // git can leave out the space of an empty line
 			}
-			continue
-		}
-		if hunk != nil && line != "" && strings.ContainsRune(" +-\\", rune(line[0])) {
-			hunk.lines = append(hunk.lines, line)
 			switch line[0] {
 			case '+':
 				cur.added++
+				hunk.newLeft--
 			case '-':
 				cur.removed++
+				hunk.oldLeft--
+			case ' ':
+				hunk.oldLeft--
+				hunk.newLeft--
 			}
+			hunk.lines = append(hunk.lines, line)
+			continue
+		}
+		hunk = nil
+
+		if paths, ok := strings.CutPrefix(line, "diff --git "); ok {
+			name, sure := gitPathName(paths)
+			startFile(name)
+			cur.sawDiffHeader, cur.unnamed = true, !sure
 			continue
 		}
 		if m := hunkHeaderRe.FindStringSubmatch(line); m != nil && cur != nil {
@@ -166,21 +180,28 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 			if m[4] == "0" {
 				newStart++
 			}
-			cur.hunks = append(cur.hunks, patchHunk{oldStart: oldStart, newStart: newStart, section: m[5]})
+			cur.hunks = append(cur.hunks, patchHunk{oldStart: oldStart, newStart: newStart, section: m[5],
+				oldLeft: hunkSize(m[2]), newLeft: hunkSize(m[4])})
 			hunk = &cur.hunks[len(cur.hunks)-1]
 			continue
 		}
 		// A plain `diff -u` has no "diff --git" line: the ---/+++ pair starts the file.
-		if strings.HasPrefix(line, "--- ") && (cur == nil || cur.sawPlusMinusPair || !cur.sawDiffHeader) && hunk == nil {
+		if strings.HasPrefix(line, "--- ") && (cur == nil || cur.sawPlusMinusPair || !cur.sawDiffHeader) {
 			if cur == nil || cur.sawPlusMinusPair || len(cur.hunks) > 0 {
 				startFile("")
 			}
+			if cur.name == "" {
+				cur.name = patchPathName(strings.TrimPrefix(line, "--- "))
+			}
 			continue
+		}
+		if name := patchPathName(strings.TrimPrefix(line, "--- ")); strings.HasPrefix(line, "--- ") && cur.unnamed && name != "/dev/null" {
+			cur.name = name
 		}
 		if strings.HasPrefix(line, "+++ ") && cur != nil && !cur.sawPlusMinusPair {
 			cur.sawPlusMinusPair = true
-			if cur.name == "" || !cur.sawDiffHeader {
-				cur.name = patchPathName(strings.TrimPrefix(line, "+++ "))
+			if name := patchPathName(strings.TrimPrefix(line, "+++ ")); (!cur.sawDiffHeader || cur.unnamed) && name != "/dev/null" {
+				cur.name = name
 			}
 			continue
 		}
@@ -192,7 +213,14 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 			continue
 		}
 
-		if cur != nil && hunk == nil {
+		// Without git, a binary file has only this line.
+		if m := binaryRe.FindStringSubmatch(line); m != nil && (cur == nil || !cur.sawDiffHeader || cur.binary || len(cur.hunks) > 0) {
+			startFile(patchPathName(m[2]))
+			cur.binary = true
+			continue
+		}
+
+		if cur != nil {
 			switch {
 			case strings.HasPrefix(line, "new file mode"):
 				cur.tags = append(cur.tags, "new")
@@ -201,16 +229,22 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 				cur.tags = append(cur.tags, "deleted")
 				continue
 			case strings.HasPrefix(line, "old mode"), strings.HasPrefix(line, "new mode"):
-				if !contains(cur.tags, "mode change") {
+				if !slices.Contains(cur.tags, "mode change") {
 					cur.tags = append(cur.tags, "mode change")
 				}
 				continue
 			case strings.HasPrefix(line, "rename from "):
-				cur.renamedFrom = strings.TrimPrefix(line, "rename from ")
+				cur.renamedFrom = strings.Trim(strings.TrimPrefix(line, "rename from "), `"`)
+				continue
+			case strings.HasPrefix(line, "copy from "):
+				cur.renamedFrom, cur.copied = strings.Trim(strings.TrimPrefix(line, "copy from "), `"`), true
+				continue
+			case strings.HasPrefix(line, "rename to "), strings.HasPrefix(line, "copy to "):
+				_, name, _ := strings.Cut(line, " to ")
+				cur.name, cur.unnamed = strings.Trim(name, `"`), false
 				continue
 			case strings.HasPrefix(line, "index "), strings.HasPrefix(line, "similarity index"),
-				strings.HasPrefix(line, "dissimilarity index"), strings.HasPrefix(line, "rename to "),
-				strings.HasPrefix(line, "copy from "), strings.HasPrefix(line, "copy to "):
+				strings.HasPrefix(line, "dissimilarity index"):
 				continue
 			case strings.HasPrefix(line, "Binary files "), line == "GIT binary patch":
 				cur.binary = true
@@ -225,7 +259,7 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		cur, hunk = nil, nil
+		cur = nil
 		if m := patchCommitRe.FindStringSubmatch(line); m != nil {
 			line = "commit " + shortHash7(m[1]) + m[2]
 		} else if strings.HasPrefix(line, "    ") {
@@ -241,6 +275,33 @@ func parsePatch(clean string) ([]patchItem, []*patchFile) {
 	return items, files
 }
 
+// gitPathName returns the path from a "diff --git" line, which has it twice, with prefixes such as
+// a/ and b/ or without any. It isn't sure when the two differ, as after a rename, which other lines
+// describe.
+func gitPathName(paths string) (name string, sure bool) {
+	half := len(paths) / 2
+	if len(paths)%2 == 0 || paths[half] != ' ' {
+		return paths, false
+	}
+	first, second := strings.Trim(paths[:half], `"`), strings.Trim(paths[half+1:], `"`)
+	switch {
+	case first == second:
+		return second, true
+	case len(first) > 2 && first[1] == '/' && first[1:] == second[1:]:
+		return second[2:], true
+	}
+	return paths, false
+}
+
+// hunkSize reads a line count of a hunk header, which leaves out a count of one.
+func hunkSize(count string) int {
+	if count == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(count)
+	return n
+}
+
 // patchPathName cleans a ---/+++ or diff-command path: drops a/ b/ prefixes and timestamps.
 func patchPathName(p string) string {
 	if i := strings.IndexByte(p, '\t'); i >= 0 {
@@ -253,10 +314,32 @@ func patchPathName(p string) string {
 	return p
 }
 
-// renderPatchFile renders one file: a header line, then its hunks trimmed to patchContext.
-func renderPatchFile(f *patchFile) []string {
+// contextLines returns how many lines of context the arguments of git or diff ask for.
+func contextLines(args []string) int {
+	for i, a := range args {
+		if a == "-W" || a == "--function-context" {
+			return 1 << 20
+		}
+		n, ok := strings.CutPrefix(a, "--unified=")
+		if !ok {
+			n, ok = strings.CutPrefix(a, "-U")
+		}
+		if ok && n == "" && i+1 < len(args) {
+			n = args[i+1]
+		}
+		if count, err := strconv.Atoi(n); ok && err == nil {
+			return count
+		}
+	}
+	return patchContext
+}
+
+// renderPatchFile renders one file: a header line, then its hunks trimmed to context.
+func renderPatchFile(f *patchFile, context int) []string {
 	var tags []string
-	if f.renamedFrom != "" && f.renamedFrom != f.name {
+	if f.copied {
+		tags = append(tags, "copied from "+f.renamedFrom)
+	} else if f.renamedFrom != "" && f.renamedFrom != f.name {
 		tags = append(tags, "renamed from "+f.renamedFrom)
 	}
 	tags = append(tags, f.tags...)
@@ -291,21 +374,21 @@ func renderPatchFile(f *patchFile) []string {
 		return out
 	}
 	for _, h := range f.hunks {
-		out = append(out, trimHunk(h)...)
+		out = append(out, trimHunk(h, context)...)
 	}
 	return out
 }
 
-// trimHunk keeps the changed lines of a hunk plus patchContext lines around each run of
+// trimHunk keeps the changed lines of a hunk plus context lines around each run of
 // changes, splitting it where context was dropped and giving each piece a correct header.
-func trimHunk(h patchHunk) []string {
+func trimHunk(h patchHunk, context int) []string {
 	n := len(h.lines)
 	keep := make([]bool, n)
 	for i, l := range h.lines {
 		if l[0] != '+' && l[0] != '-' {
 			continue
 		}
-		for j := max(0, i-patchContext); j <= min(n-1, i+patchContext); j++ {
+		for j := max(0, i-context); j <= min(n-1, i+context); j++ {
 			keep[j] = true
 		}
 	}
@@ -317,6 +400,7 @@ func trimHunk(h patchHunk) []string {
 	}
 
 	var out []string
+	differs := firstDifferences(h.lines)
 	oldNo, newNo := h.oldStart, h.newStart
 	for i := 0; i < n; {
 		if !keep[i] {
@@ -340,13 +424,47 @@ func trimHunk(h patchHunk) []string {
 				newCount++
 			}
 			oldNo, newNo = advanceLine(l, oldNo, newNo)
-			body = append(body, util.ClipLine(l, patchClipLine))
+			body = append(body, l[:1]+util.ClipAround(l[1:], differs[j], patchClipLine))
 		}
 		out = append(out, hunkHeader(blockOld, oldCount, blockNew, newCount, h.section))
 		out = append(out, body...)
 		i = j
 	}
 	return out
+}
+
+// firstDifferences returns where each removed line starts to differ from the added line that takes
+// its place, and the other way around. It is 0 for the other lines.
+func firstDifferences(lines []string) []int {
+	at := make([]int, len(lines))
+	var removed []int // those that no added line has taken the place of
+	last := byte(' ')
+	for i, l := range lines {
+		switch l[0] {
+		case '-':
+			if last != '-' {
+				removed = nil
+			}
+			removed = append(removed, i)
+		case '+':
+			if len(removed) > 0 {
+				old := removed[0]
+				removed = removed[1:]
+				a, b := lines[old][1:], l[1:]
+				n := 0
+				for n < min(len(a), len(b)) && a[n] == b[n] {
+					n++
+				}
+				at[old], at[i] = n, n
+			}
+		case '\\':
+			continue // "No newline at end of file"
+		default:
+			removed = nil
+		}
+		last = l[0]
+	}
+	return at
 }
 
 func advanceLine(l string, oldNo, newNo int) (int, int) {
@@ -382,7 +500,7 @@ func hunkHeader(oldStart, oldCount, newStart, newCount int, section string) stri
 }
 
 // patchRemainder summarizes what of items was not shown: line count and files.
-func patchRemainder(items []patchItem) string {
+func patchRemainder(items []patchItem, context int) string {
 	lines, nfiles := 0, 0
 	var parts []string
 	for _, it := range items {
@@ -392,7 +510,7 @@ func patchRemainder(items []patchItem) string {
 		}
 		f := it.file
 		nfiles++
-		lines += len(renderPatchFile(f))
+		lines += len(renderPatchFile(f, context))
 		if len(parts) < 8 {
 			parts = append(parts, fmt.Sprintf("%s (+%d -%d)", path.Base(f.name), f.added, f.removed))
 		}

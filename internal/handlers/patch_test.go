@@ -68,7 +68,7 @@ func TestCompactPatchMatchesGitU1(t *testing.T) {
 	if !strings.Contains(u3, "@@") {
 		t.Fatalf("git produced no diff:\n%s", u3)
 	}
-	got := hunksOnly(compactPatch(u3, 1000))
+	got := hunksOnly(compactPatch(u3, 1000, patchContext))
 	want := hunksOnly(u1)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("trimmed -U3 differs from git -U1\n--- got ---\n%s\n--- want ---\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -129,7 +129,7 @@ index 9999999..aaaaaaa 100644
 `
 
 func TestCompactPatchFormat(t *testing.T) {
-	got := compactPatch(sampleGitDiff, 100)
+	got := compactPatch(sampleGitDiff, 100, patchContext)
 	want := strings.Join([]string{
 		"6 files changed, +5 -4",
 		"src/app.go (+1 -1)",
@@ -171,7 +171,7 @@ func TestCompactPatchBudget(t *testing.T) {
 			fmt.Fprintf(&b, "-old %d\n+new %d\n", i, i)
 		}
 	}
-	got := compactPatch(b.String(), 50)
+	got := compactPatch(b.String(), 50, patchContext)
 	lines := strings.Split(got, "\n")
 	if len(lines) > 52 {
 		t.Errorf("budget exceeded: %d lines", len(lines))
@@ -185,23 +185,23 @@ func TestCompactPatchBudget(t *testing.T) {
 func TestCompactPatchShowAndPlainDiff(t *testing.T) {
 	show := "commit 0123456789abcdef0123456789abcdef01234567\nAuthor: A <a@b.c>\nDate:   Mon Jan 1 00:00:00 2026 +0000\n\n    Fix the thing\n\n" +
 		"diff --git a/x.go b/x.go\nindex 1..2 100644\n--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n"
-	got := compactPatch(show, 100)
+	got := compactPatch(show, 100, patchContext)
 	want := "commit 0123456\nAuthor: A <a@b.c>\nDate:   Mon Jan 1 00:00:00 2026 +0000\nFix the thing\nx.go (+1 -1)\n@@ -1 +1 @@\n-a\n+b"
 	if got != want {
 		t.Errorf("git show =\n%s\nwant\n%s", got, want)
 	}
 
 	plain := "--- old.txt\t2026-01-01 00:00:00.000000000 +0000\n+++ new.txt\t2026-01-02 00:00:00.000000000 +0000\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n"
-	if got := compactPatch(plain, 100); got != "new.txt (+1 -1)\n@@ -1,2 +1,2 @@\n-a\n+b\n c" {
+	if got := compactPatch(plain, 100, patchContext); got != "new.txt (+1 -1)\n@@ -1,2 +1,2 @@\n-a\n+b\n c" {
 		t.Errorf("diff -u =\n%s", got)
 	}
 
 	for _, notPatch := range []string{"", " a.go | 2 +-\n 1 file changed\n", "3c3\n< a\n---\n> b\n", "package main\n"} {
-		if got := compactPatch(notPatch, 100); got != "" {
+		if got := compactPatch(notPatch, 100, patchContext); got != "" {
 			t.Errorf("compactPatch(%q) = %q, want empty", notPatch, got)
 		}
 	}
-	if got := compactPatch("diff --cc f.go\nindex 1,2..3\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n +b\n", 100); got != "" {
+	if got := compactPatch("diff --cc f.go\nindex 1,2..3\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n +b\n", 100, patchContext); got != "" {
 		t.Errorf("merge diff should pass through, got %q", got)
 	}
 }

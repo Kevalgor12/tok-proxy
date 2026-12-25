@@ -9,192 +9,64 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-// HandleNode compresses npm / pnpm / yarn output.
-func HandleNode(pm string, args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	r := run.Run(pm, args)
-	raw := combined(r)
-	filtered := ""
-
-	switch {
-	case sub == "install" || sub == "i" || sub == "add" || sub == "ci" || (pm == "yarn" && sub == ""):
-		filtered = filterInstall(raw, ultra)
-	case sub == "list" || sub == "ls":
-		filtered = filterList(raw, ultra)
-	case sub == "outdated":
-		filtered = filterOutdated(raw, ultra)
-	case sub == "run" || sub == "run-script" || sub == "test" || sub == "t" || sub == "tst" || (pm == "yarn" && sub != "install"):
-		filtered = filterRun(raw, r.ExitCode, ultra)
-	case r.ExitCode != 0:
-		filtered = failureOutput(r, raw)
-	default:
-		filtered = util.HeadTail(strings.TrimSpace(util.StripAnsi(raw)), 40, 15)
-	}
-
-	cmdType := pm + " " + sub
-	if sub == "" {
-		cmdType = pm + " cmd"
-	}
-	return finalize(filtered, r, raw, cmdType)
-}
-
 var (
-	addedPkgsRe = regexp.MustCompile(`added\s+(\d+)\s+package`)
-	pkgsInstRe  = regexp.MustCompile(`(\d+)\s+packages? installed`)
-	doneInRe    = regexp.MustCompile(`Done in [\d.]+s`)
-	plusPkgRe   = regexp.MustCompile(`\+\s+(\S+)@(\S+)`)
-	addedLineRe = regexp.MustCompile(`^added\s+(\S+)@(\S+)`)
-	npmErrRe    = regexp.MustCompile(`(?i)^npm ERR!|^pnpm ERR|^error `)
-	npmWarnRe   = regexp.MustCompile(`(?i)^npm warn|^pnpm WARN|^warning `)
-	majorVerRe  = regexp.MustCompile(`@(\d+)\.\d+\.\d+`)
-	nonEmptyRe  = regexp.MustCompile(`\S`)
-	listTopRe   = regexp.MustCompile(`^[├└]|^\S+@`)
-	listNestRe  = regexp.MustCompile(`[│ ]{2}`)
-	pkgHeaderRe = regexp.MustCompile(`(?i)^Package`)
+	// npmNoise matches progress and advertising while packages are installed.
+	npmNoise = regexp.MustCompile(`^(?:npm notice.*|npm timing .*|\d+ packages? (?:are|is) looking for funding|\s*run .npm fund. for details` +
+		`|Progress: resolved .*|[+-]{3,}|Lockfile is up to date, resolution step is skipped|\[\d+/\d+\] .*|info (?:Direct|All) dependencies` +
+		`|➤ YN0000: (?:[┌└·] .*|│? *$|Done.*)|➤ YN0013:.*)$`)
+	npmDeprecated = regexp.MustCompile(`(?i)^(?:npm warn deprecated|\s*WARN\s+deprecated|\s*WARN\s+\d+ deprecated subdependencies)`)
+
+	// scriptNoise matches what package managers print around a script of the project.
+	scriptNoise = regexp.MustCompile(`^(?:> \S+@\S*(?: .*)?|yarn run v[\d.]+|Done in [\d.]+m?s\.?|info Visit https://yarnpkg\.com/\S+ for documentation about this command\.)$`)
 )
 
-func filterInstall(raw string, ultra bool) string {
-	clean := util.StripAnsi(raw)
-	lines := strings.Split(clean, "\n")
-
-	total := 0
-	if m := addedPkgsRe.FindStringSubmatch(clean); m != nil {
-		total = atoi(m[1])
-	} else if m := pkgsInstRe.FindStringSubmatch(clean); m != nil {
-		total = atoi(m[1])
+// HandleNode handles npm, pnpm, and yarn.
+func HandleNode(pm string, args []string, ultra bool) Result {
+	r := execute(pm, args)
+	words, cmdType := subcommand(pm, args)
+	sub := words[0]
+	if sub == "workspace" {
+		sub = word(words, 2)
 	}
-
-	var direct []string
-	for _, m := range plusPkgRe.FindAllStringSubmatch(clean, -1) {
-		direct = append(direct, m[1]+"@"+m[2])
-	}
-	for _, line := range lines {
-		if a := addedLineRe.FindStringSubmatch(strings.TrimSpace(line)); a != nil {
-			direct = append(direct, a[1]+"@"+a[2])
+	switch sub {
+	case "install", "i", "in", "add", "ci", "clean-install", "install-clean", "update", "up", "upgrade", "uninstall", "un", "remove", "rm", "dedupe":
+		return installed(cmdType, r, ultra)
+	case "":
+		if pm == "yarn" {
+			return installed("yarn install", r, ultra)
 		}
-	}
-
-	var errs, warns []string
-	for _, line := range lines {
-		if npmErrRe.MatchString(line) {
-			errs = append(errs, strings.TrimSpace(line))
+		return content(cmdType, r, ultra)
+	case "outdated":
+		if r.ExitCode == 0 && strings.TrimSpace(combined(r)) == "" {
+			return finalize("nothing is outdated", r, "", cmdType)
 		}
-		if npmWarnRe.MatchString(line) {
-			warns = append(warns, strings.TrimSpace(line))
-		}
+		return content(cmdType, r, ultra)
+	case "list", "ls", "ll", "la", "why", "explain", "view", "info", "show", "search", "audit", "config", "get", "pkg", "query", "bin", "root",
+		"prefix", "help", "fund", "whoami", "version", "versions", "pack", "publish", "store", "licenses", "team", "owner", "access", "dist-tag":
+		return content(cmdType, r, ultra)
 	}
-	uniqueWarnings := limit(util.Unique(warns), 5)
-	uniqueDirect := limit(util.Unique(direct), 10)
-
-	if len(errs) > 0 {
-		if ultra {
-			return fmt.Sprintf("✗%derr", len(errs))
-		}
-		return "✗ Install failed\n" + strings.Join(limit(errs, 5), "\n")
-	}
-
-	if ultra {
-		tag := "✓ok"
-		if total > 0 {
-			tag = fmt.Sprintf("✓%d", total)
-		}
-		if len(uniqueDirect) > 0 {
-			var compact []string
-			for _, d := range limit(uniqueDirect, 3) {
-				compact = append(compact, majorVerRe.ReplaceAllString(d, "@$1"))
-			}
-			return tag + " " + strings.Join(compact, " ")
-		}
-		return tag
-	}
-
-	var out []string
-	switch {
-	case total > 0:
-		out = append(out, fmt.Sprintf("✓ Installed %d packages", total))
-	case doneInRe.MatchString(clean):
-		out = append(out, "✓ Done")
-	default:
-		out = append(out, "✓ ok")
-	}
-	if len(uniqueDirect) > 0 {
-		out = append(out, "", "New: "+strings.Join(uniqueDirect, ", "))
-	}
-	if len(uniqueWarnings) > 0 {
-		out = append(out, "", fmt.Sprintf("Warnings (%d):", len(uniqueWarnings)))
-		for _, w := range uniqueWarnings {
-			out = append(out, "  "+w)
-		}
-	}
-	return strings.Join(out, "\n")
+	// Everything else runs a script of the project, which may be a test runner.
+	return focused(dropPassed(tidy(combined(r), scriptNoise)), cmdType, r, ultra)
 }
 
-func filterList(raw string, ultra bool) string {
-	clean := util.StripAnsi(raw)
-	var top []string
-	for _, line := range strings.Split(clean, "\n") {
-		if !nonEmptyRe.MatchString(line) {
+// installed shows the outcome of an install. Warnings about deprecated packages, most of them
+// deep in the tree, are only counted.
+func installed(cmdType string, r run.Result, ultra bool) Result {
+	var kept []string
+	deprecated := 0
+	for _, line := range nonEmptyLines(tidy(combined(r), npmNoise)) {
+		if npmDeprecated.MatchString(line) {
+			deprecated++
 			continue
 		}
-		if listTopRe.MatchString(line) && !listNestRe.MatchString(line) {
-			top = append(top, strings.TrimSpace(line))
-		}
+		kept = append(kept, line)
 	}
-	if ultra {
-		return fmt.Sprintf("%d pkgs", len(top))
+	if deprecated > 0 {
+		kept = append(kept, fmt.Sprintf("[+%d more: deprecated packages]", deprecated))
 	}
-	if len(top) == 0 {
-		return util.Truncate(clean, 30)
+	limit := successLines
+	if r.ExitCode != 0 {
+		limit = failureLines
 	}
-	return fmt.Sprintf("Top-level dependencies (%d):\n%s", len(top), strings.Join(limit(top, 30), "\n"))
-}
-
-func filterOutdated(raw string, ultra bool) string {
-	clean := util.StripAnsi(raw)
-	var lines []string
-	for _, l := range strings.Split(clean, "\n") {
-		if nonEmptyRe.MatchString(l) {
-			lines = append(lines, l)
-		}
-	}
-	var dataLines []string
-	for i, l := range lines {
-		if i == 0 || pkgHeaderRe.MatchString(l) {
-			continue
-		}
-		dataLines = append(dataLines, l)
-	}
-	if ultra {
-		return fmt.Sprintf("%d outdated", len(dataLines))
-	}
-	if len(dataLines) == 0 {
-		return "✓ All up-to-date"
-	}
-	return fmt.Sprintf("%d outdated packages\n%s", len(dataLines), strings.Join(limit(dataLines, 20), "\n"))
-}
-
-func filterRun(raw string, exitCode int, ultra bool) string {
-	clean := util.StripAnsi(raw)
-	if exitCode == 0 {
-		if ultra {
-			return "✓"
-		}
-		var nonEmpty []string
-		for _, l := range strings.Split(clean, "\n") {
-			if strings.TrimSpace(l) != "" {
-				nonEmpty = append(nonEmpty, l)
-			}
-		}
-		if last := lastN(nonEmpty, 5); len(last) > 0 {
-			return strings.Join(last, "\n")
-		}
-		return "✓ ok"
-	}
-	if ultra {
-		return "✗"
-	}
-	return util.FocusLines(strings.TrimSpace(clean), failureLines)
+	return finalize(util.FocusLines(strings.Join(kept, "\n"), lines(limit, ultra)), r, combined(r), cmdType)
 }

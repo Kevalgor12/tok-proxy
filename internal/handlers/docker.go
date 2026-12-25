@@ -1,8 +1,8 @@
 package handlers
 
 import (
-	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/filter"
@@ -10,191 +10,103 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-var (
-	twoSpaceRe   = regexp.MustCompile(`\s{2,}`)
-	dockerUpRe   = regexp.MustCompile(`\bUp\b`)
-	dockerStatRe = regexp.MustCompile(`\b(Up|Exited|Created)\b`)
-	logErrRe     = regexp.MustCompile(`(?i)\b(error|err|failed|exception|panic)\b`)
-)
+// dockerNoise matches the progress of a build, a pull, or a push.
+var dockerNoise = regexp.MustCompile(`^(?:\s*[0-9a-f]{12}(?: |:).*\b(?:Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|` +
+	`Extracting|Pull complete|Preparing|Pushing|Already exists|Layer already exists|Mounted from .*)\s*.*` +
+	`|#\d+ (?:sha256:|DONE |CACHED|transferring |extracting |\.\.\.|resolve |exporting |writing |naming |unpacking ).*` +
+	`|\s*(?:Container|Network|Volume) \S+ +(?:Creating|Starting|Stopping|Removing|Recreate|Waiting) *.*` +
+	`|\[\+\] (?:Running|Building|Pulling) .*)$`)
 
 func HandleDocker(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+	r := execute("docker", args)
+	words, cmdType := subcommand("docker", args)
+	verb := words[0]
+	if verb == "compose" || verb == "container" || verb == "image" || verb == "volume" || verb == "network" {
+		verb = word(words, 1)
 	}
-	r := run.Run("docker", args)
-	raw := combined(r)
-	var filtered string
-
-	switch sub {
-	case "ps":
-		filtered = formatPs(raw, ultra)
-	case "images":
-		filtered = formatImages(raw, ultra)
+	switch verb {
 	case "logs":
-		filtered = formatLogs(raw, ultra)
-	case "compose":
-		filtered = formatCompose(raw, ultra)
-	default:
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
+		return logs(cmdType, r, ultra)
+	case "ps", "images", "ls":
+		return table(cmdType, r, ultra)
+	case "build", "buildx", "pull", "push", "up", "down", "create", "start", "stop", "restart", "rm", "rmi", "prune", "load":
+		return messages(cmdType, r, ultra, dockerNoise)
 	}
-
-	cmdType := "docker " + firstNonEmpty(sub, "cmd")
-	return finalizeRaw(filtered, r, raw, cmdType)
+	return content(cmdType, r, ultra)
 }
 
 func HandleKubectl(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	r := run.Run("kubectl", args)
-	raw := combined(r)
-	var filtered string
-
-	switch sub {
+	r := execute("kubectl", args)
+	words, cmdType := subcommand("kubectl", args)
+	switch words[0] {
 	case "logs":
-		filtered = formatLogs(raw, ultra)
-	case "get":
-		filtered = formatKubectlGet(raw, ultra)
-	default:
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
+		return logs(cmdType, r, ultra)
+	case "get", "top":
+		return table(cmdType, r, ultra)
 	}
-
-	return finalizeRaw(filtered, r, raw, "kubectl "+firstNonEmpty(sub, "cmd"))
+	return content(cmdType, r, ultra)
 }
 
-func formatPs(raw string, ultra bool) string {
-	data := dataRows(util.StripAnsi(raw))
-	running := 0
-	for _, l := range data {
-		if dockerUpRe.MatchString(l) {
-			running++
+// logs shows a program's log. Lines that differ only in their time or ID appear once, with a
+// count, and of a long log the start, the end, and the errors stay.
+func logs(cmdType string, r run.Result, ultra bool) Result {
+	raw := combined(r)
+	text := filter.DeduplicateLines(raw)
+	if text == "" && r.ExitCode == 0 {
+		text = "(no logs)"
+	}
+	return finalize(util.FocusLines(text, lines(failureLines, ultra)), r, raw, cmdType)
+}
+
+// table shows a list with columns, or several of them with blank lines in between.
+func table(cmdType string, r run.Result, ultra bool) Result {
+	raw := combined(r)
+	var tables []string
+	for _, text := range strings.Split(strings.TrimRight(util.StripAnsi(raw), "\n"), "\n\n") {
+		tables = append(tables, strings.Join(squeezeTable(strings.Split(text, "\n")), "\n"))
+	}
+	return listing(strings.Join(tables, "\n\n"), cmdType, r, ultra)
+}
+
+var tableHeaderRe = regexp.MustCompile(`^[A-Z][A-Z0-9()%/_-]*(?: {1,}[A-Z0-9][A-Z0-9()%/_-]*)*\s*$`)
+
+// squeezeTable takes the padding out of a table that has a header in capital letters. An empty
+// cell becomes "-", so that every row keeps its columns. Rows that don't fit the header are not
+// a table tok knows, and nothing changes then.
+func squeezeTable(rows []string) []string {
+	if len(rows) < 2 || !tableHeaderRe.MatchString(rows[0]) {
+		return rows
+	}
+	header := []rune(rows[0])
+	var starts []int
+	for i, c := range header {
+		if c != ' ' && (i == 0 || (i > 1 && header[i-1] == ' ' && header[i-2] == ' ')) {
+			starts = append(starts, i)
 		}
 	}
-	stopped := len(data) - running
-	if ultra {
-		return fmt.Sprintf("%d↑/%d↓", running, stopped)
-	}
-	if len(data) == 0 {
-		return "no containers"
-	}
-	out := []string{fmt.Sprintf("%d %s: %d running, %d stopped",
-		len(data), plural(len(data), "container", "containers"), running, stopped)}
-	for _, line := range limit(data, 10) {
-		tokens := twoSpaceRe.Split(line, -1)
-		if len(tokens) >= 2 {
-			id := tokens[0]
-			if len(id) > 12 {
-				id = id[:12]
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		cells := make([]string, len(starts))
+		text := []rune(row)
+		for k, start := range starts {
+			end := len(text)
+			if k+1 < len(starts) {
+				end = min(end, starts[k+1])
 			}
-			status := ""
-			for _, t := range tokens {
-				if dockerStatRe.MatchString(t) {
-					status = t
-					break
-				}
+			if start < end {
+				cells[k] = strings.TrimSpace(string(text[start:end]))
 			}
-			out = append(out, fmt.Sprintf("  %s %s %s", id, tokens[1], status))
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func formatImages(raw string, ultra bool) string {
-	data := dataRows(util.StripAnsi(raw))
-	if ultra {
-		return fmt.Sprintf("%d images", len(data))
-	}
-	if len(data) == 0 {
-		return "no images"
-	}
-	out := []string{fmt.Sprintf("%d %s:", len(data), plural(len(data), "image", "images"))}
-	for _, line := range limit(data, 15) {
-		tokens := twoSpaceRe.Split(line, -1)
-		if len(tokens) >= 2 {
-			tag := tokens[1]
-			if tag == "" {
-				tag = "latest"
+			if start > 0 && start <= len(text) && text[start-1] != ' ' {
+				return rows
 			}
-			out = append(out, fmt.Sprintf("  %s:%s", tokens[0], tag))
+			if cells[k] == "" {
+				cells[k] = "-"
+			}
 		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func formatLogs(raw string, ultra bool) string {
-	lines := nonEmptyLines(filter.DeduplicateLines(raw))
-	var errors []string
-	for _, l := range lines {
-		if logErrRe.MatchString(l) {
-			errors = append(errors, l)
+		for len(cells) > 1 && cells[len(cells)-1] == "-" {
+			cells = slices.Delete(cells, len(cells)-1, len(cells))
 		}
-	}
-	if ultra {
-		var top []string
-		for _, l := range limit(lines, 3) {
-			top = append(top, clip(l, 60))
-		}
-		return fmt.Sprintf("%dL %dE | %s", len(lines), len(errors), strings.Join(top, " | "))
-	}
-	if len(lines) == 0 {
-		return "no logs"
-	}
-	out := []string{fmt.Sprintf("%d unique %s (%d errors)",
-		len(lines), plural(len(lines), "log line", "log lines"), len(errors))}
-	if len(errors) > 0 {
-		out = append(out, "", "Errors:")
-		for _, e := range limit(errors, 10) {
-			out = append(out, "  "+e)
-		}
-	}
-	out = append(out, "", "Top messages:")
-	for _, l := range limit(lines, 10) {
-		out = append(out, "  "+l)
-	}
-	return strings.Join(out, "\n")
-}
-
-func formatCompose(raw string, ultra bool) string {
-	lines := nonEmptyLines(util.StripAnsi(raw))
-	if ultra {
-		return fmt.Sprintf("compose: %dL", len(lines))
-	}
-	return strings.Join(lastN(lines, 30), "\n")
-}
-
-func formatKubectlGet(raw string, ultra bool) string {
-	data := dataRows(util.StripAnsi(raw))
-	if ultra {
-		return fmt.Sprintf("%d resources", len(data))
-	}
-	return fmt.Sprintf("%d %s\n%s", len(data), plural(len(data), "resource", "resources"),
-		strings.Join(limit(data, 20), "\n"))
-}
-
-// dataRows returns the non-empty lines of a table with the header row dropped.
-func dataRows(clean string) []string {
-	lines := nonEmptyLines(clean)
-	if len(lines) <= 1 {
-		return nil
-	}
-	return lines[1:]
-}
-
-func nonEmptyLines(s string) []string {
-	var out []string
-	for _, l := range strings.Split(s, "\n") {
-		if strings.TrimSpace(l) != "" {
-			out = append(out, l)
-		}
+		out = append(out, strings.Join(cells, "  "))
 	}
 	return out
-}
-
-func clip(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }

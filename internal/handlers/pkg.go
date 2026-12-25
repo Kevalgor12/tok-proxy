@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -9,214 +8,85 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-// Non-Node package managers and codegen: pip, uv, bundle, prisma, gem. Installs
-// collapse to "N installed" plus any errors; listings to counts.
+// Package managers other than npm's: pip, uv, bundle, gem, and Prisma's code generator.
 
-func HandlePip(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+var (
+	pipSatisfied = regexp.MustCompile(`^Requirement already satisfied: `)
+	pipNoise     = regexp.MustCompile(`^(?:Requirement already satisfied: .*|Collecting .*|Looking in (?:indexes|links): .*|Obtaining .*|Installing collected packages: .*` +
+		`|Building wheels? for .*|Successfully built .*|\s+(?:Downloading|Using cached|Preparing metadata|Installing build dependencies|Getting requirements to build|` +
+		`Building wheel|Building editable|Checking if build backend|Created wheel|Stored in directory|Attempting uninstall|Found existing installation|` +
+		`Uninstalling|Successfully uninstalled|Running command) ?.*|\s*[━╸╺]+ .*|\s*\|?[█▉▊▋▌▍▎▏ ]+\| .*|\[notice\] .*)$`)
+	pipNotice   = regexp.MustCompile(`^\[notice\] `)
+	uvNoise     = regexp.MustCompile(`^\s*(?:(?:Downloading|Downloaded|Building|Built|Preparing|Prepared|Resolving) .*|(?:Updating|Updated) \S+://.*)$`)
+	bundleNoise = regexp.MustCompile(`^(?:Using \S+ [^(]*(?:\(at .*)?|Fetching .*|Resolving dependencies\.*|Use .bundle info .*|Bundled gems are installed into .*|\d+ installed gems? you directly depend on .*|\s+Run .bundle fund. for details)$`)
+	gemNoise    = regexp.MustCompile(`^(?:Fetching .*|Parsing documentation for .*|Installing ri documentation for .*|Done installing documentation for .*)$`)
+	prismaNoise = regexp.MustCompile(`^(?:Environment variables loaded from .*|Prisma schema loaded from .*|Loaded Prisma config from .*)$`)
+	wideGapRe   = regexp.MustCompile(` {3,}`)
+)
+
+// HandlePip handles pip and pip3, which may belong to different Pythons.
+func HandlePip(pip string, args []string, ultra bool) Result {
+	r := execute(pip, args)
+	words, cmdType := subcommand("pip", args)
+	switch words[0] {
+	case "uninstall":
+		return messages(cmdType, r, ultra, pipNotice)
+	case "install", "download", "wheel":
+		raw := combined(r)
+		text := tidy(raw, pipNoise)
+		if text == "" && r.ExitCode == 0 && pipSatisfied.MatchString(raw) {
+			text = "all requirements are already satisfied"
+		}
+		return focused(text, cmdType, r, ultra)
+	case "list":
+		return packageList(cmdType, r, ultra)
 	}
-	r := run.Run("pip", args)
-	raw := combined(r)
-	var filtered string
-	switch sub {
-	case "install":
-		filtered = summarizePipInstall(raw, ultra)
-	case "list", "freeze":
-		filtered = summarizeList(raw, ultra, "packages")
-	default:
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
-	}
-	return finalizeRaw(filtered, r, raw, "pip "+firstNonEmpty(sub, "cmd"))
+	return content(cmdType, r, ultra)
+}
+
+// packageList shows a list of packages without the padding between names and versions.
+func packageList(cmdType string, r run.Result, ultra bool) Result {
+	return listing(wideGapRe.ReplaceAllString(util.StripAnsi(combined(r)), "  "), cmdType, r, ultra)
 }
 
 func HandleUv(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+	r := execute("uv", args)
+	words, cmdType := subcommand("uv", args)
+	switch words[0] {
+	case "sync", "add", "remove", "lock":
+		return messages(cmdType, r, ultra, uvNoise)
+	case "pip":
+		switch word(words, 1) {
+		case "install", "uninstall", "sync":
+			return messages(cmdType, r, ultra, uvNoise)
+		case "list":
+			return packageList(cmdType, r, ultra)
+		}
 	}
-	r := run.Run("uv", args)
-	raw := combined(r)
-	var filtered string
-	switch sub {
-	case "sync", "pip", "add", "install":
-		filtered = summarizeUvSync(raw, ultra, r.ExitCode)
-	default:
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
-	}
-	return finalizeRaw(filtered, r, raw, "uv "+firstNonEmpty(sub, "cmd"))
+	return content(cmdType, r, ultra)
 }
-
-var (
-	bundleDoneRe  = regexp.MustCompile(`Bundle complete!\s+(\d+)\s+Gemfile dependencies,\s+(\d+)\s+gems now installed`)
-	prismaGenRe   = regexp.MustCompile(`Generated Prisma Client\s+\(([^)]+)\)`)
-	prismaMigRe   = regexp.MustCompile(`(?i)(Your database is now in sync|already in sync|migration.+applied)`)
-	gemInstallRe  = regexp.MustCompile(`(\d+)\s+gems? installed`)
-	pipErrorRe    = regexp.MustCompile(`^ERROR:`)
-	pipSuccessRe  = regexp.MustCompile(`Successfully installed\s+(.+)`)
-	pipSatisfyRe  = regexp.MustCompile(`(?i)already satisfied`)
-	uvAddedRe     = regexp.MustCompile(`(?m)^\s*[+]\s+\S+`)
-	uvRemovedRe   = regexp.MustCompile(`(?m)^\s*[-]\s+\S+`)
-	listSkipRe    = regexp.MustCompile(`(?i)^-+\s|^Package\s`)
-	tailErrRe     = regexp.MustCompile(`(?i)error|failed|cannot|not found`)
-	whitespaceSep = regexp.MustCompile(`\s+`)
-)
 
 func HandleBundle(args []string, ultra bool) Result {
-	sub := "install"
-	if len(args) > 0 {
-		sub = args[0]
+	r := execute("bundle", args)
+	words, cmdType := subcommand("bundle", args)
+	switch words[0] {
+	case "", "install", "update", "add", "remove", "lock":
+		return messages(cmdType, r, ultra, bundleNoise)
 	}
-	r := run.Run("bundle", args)
-	raw := combined(r)
-	var filtered string
-	if m := bundleDoneRe.FindStringSubmatch(util.StripAnsi(raw)); m != nil {
-		if ultra {
-			filtered = "✓" + m[2] + "gems"
-		} else {
-			filtered = fmt.Sprintf("✓ Bundle complete: %s gems (%s deps)", m[2], m[1])
-		}
-	} else if r.ExitCode != 0 {
-		filtered = errorTail(raw)
-	} else {
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
-	}
-	return finalizeRaw(filtered, r, raw, "bundle "+sub)
-}
-
-func HandlePrisma(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	r := run.Run("prisma", args)
-	raw := combined(r)
-	clean := util.StripAnsi(raw)
-	var filtered string
-	switch {
-	case prismaGenRe.MatchString(clean):
-		if ultra {
-			filtered = "✓gen"
-		} else {
-			filtered = "✓ Generated Prisma Client (" + prismaGenRe.FindStringSubmatch(clean)[1] + ")"
-		}
-	case prismaMigRe.MatchString(clean):
-		if ultra {
-			filtered = "✓migrate"
-		} else {
-			filtered = "✓ " + prismaMigRe.FindStringSubmatch(clean)[1]
-		}
-	case r.ExitCode != 0:
-		filtered = errorTail(raw)
-	default:
-		filtered = strings.TrimSpace(clean)
-	}
-	return finalizeRaw(filtered, r, raw, "prisma "+firstNonEmpty(sub, "cmd"))
+	return content(cmdType, r, ultra)
 }
 
 func HandleGem(args []string, ultra bool) Result {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+	r := execute("gem", args)
+	words, cmdType := subcommand("gem", args)
+	if strings.HasSuffix(words[0], "install") || words[0] == "update" {
+		return messages(cmdType, r, ultra, gemNoise)
 	}
-	r := run.Run("gem", args)
-	raw := combined(r)
-	var filtered string
-	switch {
-	case gemInstallRe.MatchString(util.StripAnsi(raw)):
-		n := gemInstallRe.FindStringSubmatch(util.StripAnsi(raw))[1]
-		if ultra {
-			filtered = "✓" + n + "gems"
-		} else {
-			filtered = "✓ " + n + " gems installed"
-		}
-	case sub == "list":
-		filtered = summarizeList(raw, ultra, "gems")
-	case r.ExitCode != 0:
-		filtered = errorTail(raw)
-	default:
-		filtered = strings.TrimSpace(util.StripAnsi(raw))
-	}
-	return finalizeRaw(filtered, r, raw, "gem "+firstNonEmpty(sub, "cmd"))
+	return content(cmdType, r, ultra)
 }
 
-func summarizePipInstall(raw string, ultra bool) string {
-	clean := util.StripAnsi(raw)
-	var errors []string
-	for _, l := range strings.Split(clean, "\n") {
-		if pipErrorRe.MatchString(l) {
-			errors = append(errors, l)
-		}
-	}
-	if len(errors) > 0 {
-		if ultra {
-			return fmt.Sprintf("✗%derr", len(errors))
-		}
-		return "✗ Install failed\n" + strings.Join(limit(errors, 5), "\n")
-	}
-	if m := pipSuccessRe.FindStringSubmatch(clean); m != nil {
-		pkgs := whitespaceSep.Split(strings.TrimSpace(m[1]), -1)
-		if ultra {
-			return fmt.Sprintf("✓%dpkg", len(pkgs))
-		}
-		return fmt.Sprintf("✓ Installed %d %s: %s",
-			len(pkgs), plural(len(pkgs), "package", "packages"), strings.Join(limit(pkgs, 10), ", "))
-	}
-	if pipSatisfyRe.MatchString(clean) {
-		if ultra {
-			return "✓cached"
-		}
-		return "✓ requirements already satisfied"
-	}
-	if ultra {
-		return "✓"
-	}
-	return "✓ ok"
-}
-
-func summarizeUvSync(raw string, ultra bool, exitCode int) string {
-	clean := util.StripAnsi(raw)
-	installed := len(uvAddedRe.FindAllString(clean, -1))
-	removed := len(uvRemovedRe.FindAllString(clean, -1))
-	if exitCode != 0 {
-		return errorTail(raw)
-	}
-	if installed == 0 && removed == 0 {
-		if ultra {
-			return "✓"
-		}
-		return "✓ up-to-date"
-	}
-	if ultra {
-		return fmt.Sprintf("✓+%d-%d", installed, removed)
-	}
-	return fmt.Sprintf("✓ synced: +%d / -%d packages", installed, removed)
-}
-
-func summarizeList(raw string, ultra bool, noun string) string {
-	var lines []string
-	for _, l := range strings.Split(util.StripAnsi(raw), "\n") {
-		if strings.TrimSpace(l) != "" && !listSkipRe.MatchString(l) {
-			lines = append(lines, l)
-		}
-	}
-	if ultra {
-		return fmt.Sprintf("%d %s", len(lines), noun)
-	}
-	return fmt.Sprintf("%d %s installed\n%s", len(lines), noun, strings.Join(limit(lines, 25), "\n"))
-}
-
-func errorTail(raw string) string {
-	lines := nonEmptyLines(util.StripAnsi(raw))
-	var errs []string
-	for _, l := range lines {
-		if tailErrRe.MatchString(l) {
-			errs = append(errs, l)
-		}
-	}
-	if len(errs) > 0 {
-		return strings.Join(limit(errs, 8), "\n")
-	}
-	return strings.Join(lastN(lines, 8), "\n")
+func HandlePrisma(args []string, ultra bool) Result {
+	r := execute("prisma", args)
+	_, cmdType := subcommand("prisma", args)
+	return messages(cmdType, r, ultra, prismaNoise)
 }

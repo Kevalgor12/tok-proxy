@@ -112,7 +112,46 @@ func TestHandleTree(t *testing.T) {
 	if r.Exit != 0 || !strings.Contains(r.Filtered, "src/") || !strings.Contains(r.Filtered, "app.ts") || r.Raw != r.Filtered {
 		t.Errorf("tree = %+v", r)
 	}
+
+	// What isn't listed is counted or marked.
+	for i := 0; i < 7; i++ {
+		_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d", i)), nil, 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "src", fmt.Sprintf("g%d", i)), nil, 0o644)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "src", "in", "node_modules"), 0o755)
+	cfg := config.Defaults()
+	cfg.Filters.Ls.MaxDepth = 1
+	want := filepath.Base(dir) + "/ (7 files)\n└─ src/ (8 files)\n   └─ in/ ...\n\nTotal: 15 files in 2 directories"
+	if got := HandleTree([]string{dir}, false, cfg).Filtered; got != want {
+		t.Errorf("tree =\n%s\nwant\n%s", got, want)
+	}
+	if got := HandleTree([]string{dir}, true, cfg).Filtered; got != "src/8 [+7 more]" {
+		t.Errorf("ultra tree = %s", got)
+	}
+	cfg.Filters.Ls.MaxDepth = 3
+	if got := HandleTree([]string{dir}, false, cfg).Filtered; !strings.HasSuffix(got, "in 2 directories, without node_modules") {
+		t.Errorf("tree =\n%s", got)
+	}
+	got := HandleTree([]string{"-L", "1", "-I", "f*|node_modules", dir}, false, config.Defaults()).Filtered
+	if want := filepath.Base(dir) + "/\n└─ src/ ...\n"; !strings.HasPrefix(got, want) || !strings.Contains(got, "without f0") {
+		t.Errorf("tree with options =\n%s", got)
+	}
+	for _, args := range [][]string{{"-L"}, {"-L", "x"}, {"-a", dir}, {dir, dir}} {
+		if r := HandleTree(args, false, config.Defaults()); r.Exit != 2 || !strings.HasPrefix(r.Filtered, "usage:") {
+			t.Errorf("tree %v = %+v", args, r)
+		}
+	}
 	if r := HandleTree([]string{filepath.Join(dir, "nope")}, false, config.Defaults()); r.Exit != 2 {
 		t.Errorf("tree on a missing dir exit = %d", r.Exit)
+	}
+}
+
+func TestLsFolders(t *testing.T) {
+	const row = "drwxr-xr-x 1 u g 0 Dec 25 10:00 "
+	if got := compactLs("total 0\n"+row+"./\n"+row+"../\n"+row+"a/\n", false, 50, nil); got != "a/" {
+		t.Errorf("ls -laF = %q", got)
+	}
+	if got := HandleLs([]string{t.TempDir()}, false, config.Defaults()); got.Filtered != "(empty)" || got.Exit != 0 {
+		t.Errorf("an empty folder = %+v", got)
 	}
 }

@@ -1,8 +1,8 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,30 +20,61 @@ import (
 
 func since(t time.Time) int { return int(time.Since(t).Milliseconds()) }
 
-func firstPositional(args []string, def string) string {
+func positionals(args []string) (names []string) {
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") {
-			return a
+			names = append(names, a)
 		}
 	}
-	return def
+	return names
 }
 
 // ---- cat / smart / json ----------------------------------------------------
 
-func HandleCat(args []string, ultra bool, cfg config.Config) Result {
-	file := firstPositional(args, "")
+// eachFile shows every file that args name the way show does.
+func eachFile(command string, args []string, show func(name, content string) string) Result {
 	start := time.Now()
-	if file == "" {
-		return Result{Filtered: "usage: tok cat <file>", Exit: 2, CmdType: "cat", ExecMs: since(start)}
+	res := Result{CmdType: command}
+	files := positionals(args)
+	if len(files) == 0 {
+		res.Exit = 2
+		files = nil
+		res.Filtered = "usage: tok " + command + " <file>..."
 	}
-	raw, ok := util.ReadFileIfExists(file)
-	if !ok || raw == "" {
-		return Result{Filtered: "cannot read: " + file, Exit: 1, CmdType: "cat", ExecMs: since(start)}
+	var shown, raw []string
+	for _, name := range files {
+		content, ok := util.ReadFileIfExists(name)
+		switch {
+		case !ok:
+			res.Exit = 1
+			shown, raw = append(shown, "cannot read: "+name), append(raw, "cannot read: "+name)
+			continue
+		case content == "":
+			shown = append(shown, "(empty file)")
+		default:
+			shown = append(shown, strings.TrimRight(show(name, content), "\n"))
+		}
+		if len(files) > 1 {
+			shown[len(shown)-1] = "==> " + name + " <==\n" + shown[len(shown)-1]
+		}
+		raw = append(raw, content)
 	}
+	if len(shown) > 0 {
+		res.Filtered, res.Raw = strings.Join(shown, "\n"), strings.Join(raw, "\n")
+	}
+	res.ExecMs = since(start)
+	return res
+}
+
+func HandleCat(args []string, ultra bool, cfg config.Config) Result {
 	level := pickLevel(args, cfg.Filters.Cat.DefaultLevel, ultra)
-	filtered := util.Truncate(filter.FilterCode(raw, filter.LangFromPath(file), level), cfg.Filters.Cat.MaxLines)
-	return Result{Filtered: filtered, Exit: 0, Raw: raw, CmdType: "cat", ExecMs: since(start)}
+	return eachFile("cat", args, func(name, content string) string {
+		shown := filter.FilterCode(content, filter.LangFromPath(name), level)
+		if strings.TrimSpace(shown) == "" {
+			shown = content // it has nothing but comments
+		}
+		return util.Truncate(shown, cfg.Filters.Cat.MaxLines)
+	})
 }
 
 func pickLevel(args []string, def config.FilterLevel, ultra bool) config.FilterLevel {
@@ -59,41 +90,29 @@ func pickLevel(args []string, def config.FilterLevel, ultra bool) config.FilterL
 	}
 }
 
-func HandleSmart(args []string, _ bool) Result {
-	file := firstPositional(args, "")
-	start := time.Now()
-	if file == "" {
-		return Result{Filtered: "usage: tok smart <file>", Exit: 2, CmdType: "smart", ExecMs: since(start)}
-	}
-	raw, ok := util.ReadFileIfExists(file)
-	if !ok || raw == "" {
-		return Result{Filtered: "cannot read: " + file, Exit: 1, CmdType: "smart", ExecMs: since(start)}
-	}
-	return Result{Filtered: filter.SmartSummary(raw, filter.LangFromPath(file)), Exit: 0, Raw: raw, CmdType: "smart", ExecMs: since(start)}
+func HandleSmart(args []string) Result {
+	return eachFile("smart", args, func(name, content string) string {
+		return filter.SmartSummary(content, filter.LangFromPath(name))
+	})
 }
 
-func HandleJson(args []string, _ bool) Result {
-	file := firstPositional(args, "")
-	start := time.Now()
-	if file == "" {
-		return Result{Filtered: "usage: tok json <file>", Exit: 2, CmdType: "json", ExecMs: since(start)}
+// HandleJson shows the structure of JSON files, never their values.
+func HandleJson(args []string) Result {
+	bad := false
+	res := eachFile("json", args, func(name, content string) string {
+		var parsed any
+		if err := util.DecodeJSON([]byte(content), &parsed); err != nil {
+			bad = true
+			return "invalid JSON: " + name
+		}
+		return jsonStringify(filter.ExtractStructure(parsed))
+	})
+	if bad {
+		res.Exit = 1
 	}
-	raw, ok := util.ReadFileIfExists(file)
-	if !ok || raw == "" {
-		return Result{Filtered: "cannot read: " + file, Exit: 1, CmdType: "json", ExecMs: since(start)}
-	}
-	var parsed any
-	if json.Unmarshal([]byte(raw), &parsed) != nil {
-		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
-	}
-	b, err := json.MarshalIndent(filter.ExtractStructure(parsed), "", "  ")
-	if err != nil {
-		return Result{Filtered: "invalid JSON: " + file, Exit: 1, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
-	}
-	return Result{Filtered: string(b), Exit: 0, Raw: raw, Private: true, CmdType: "json", ExecMs: since(start)}
+	res.Private = true
+	return res
 }
-
-func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // ---- find ------------------------------------------------------------------
 
@@ -105,7 +124,7 @@ func HandleFind(args []string, ultra bool) Result {
 
 	switch {
 	case unixFind():
-		r := run.Run("find", args)
+		r := execute("find", args)
 		raw = combined(r)
 		exit = r.ExitCode
 		for _, l := range strings.Split(util.StripAnsi(raw), "\n") {
@@ -113,19 +132,26 @@ func HandleFind(args []string, ultra bool) Result {
 				lines = append(lines, l)
 			}
 		}
-	case hasUnsupportedFindArg(args):
-		// A listing that ignored -type, -maxdepth or -mtime would be wrong, so say so.
-		msg := "tok: no Unix find on PATH (Windows' own find.exe searches text). tok's built-in search " +
-			"takes only a folder and -name or -iname; for other options, run find from Git Bash."
-		return Result{Filtered: msg, Exit: 2, Raw: msg, CmdType: "find", ExecMs: since(start)}
 	default:
-		dir, pattern := parseFindArgs(args)
-		lines = walkFiles(dir, pattern)
+		dir, pattern, ok := parseFindArgs(args)
+		if !ok {
+			// A listing that ignored -type, -maxdepth or -mtime would be wrong, so say so.
+			msg := "tok: no Unix find on PATH (Windows' own find.exe searches text). tok's built-in search takes " +
+				"only one folder and -name or -iname with * and ?; for anything else, run find from Git Bash."
+			return Result{Filtered: msg, Exit: 2, Raw: msg, CmdType: "find", ExecMs: since(start)}
+		}
+		if lines = walkFiles(dir, pattern); lines == nil {
+			if _, err := os.Stat(dir); err != nil {
+				lines, exit = []string{fmt.Sprintf("find: '%s': No such file or directory", dir)}, 1
+			}
+		}
 		raw = strings.Join(lines, "\n")
 	}
 
 	var filtered string
 	switch {
+	case exit != 0:
+		filtered = firstNonEmpty(util.FocusLines(strings.Join(lines, "\n"), failureLines), fmt.Sprintf("failed (exit %d)", exit))
 	case ultra:
 		filtered = fmt.Sprintf("%d files", len(lines))
 	case len(lines) > 50:
@@ -156,34 +182,22 @@ func unixFind() bool {
 	return !strings.HasSuffix(dir, `\system32`) && !strings.HasSuffix(dir, `\syswow64`)
 }
 
-func hasUnsupportedFindArg(args []string) bool {
-	supported := map[string]bool{"-name": true, "-iname": true}
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") && !supported[a] {
-			return true
-		}
-	}
-	return false
-}
-
-func parseFindArgs(args []string) (string, *regexp.Regexp) {
-	dir := "."
-	var pattern *regexp.Regexp
+// parseFindArgs reads the arguments that tok's own search knows. It isn't ok with any other.
+func parseFindArgs(args []string) (dir string, pattern *regexp.Regexp, ok bool) {
+	dir = "."
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "-name" || a == "-iname":
-			glob := ""
-			if i+1 < len(args) {
-				i++
-				glob = args[i]
-			}
-			pattern = globToRegex(glob, a == "-iname")
-		case !strings.HasPrefix(a, "-") && i == 0:
+		case (a == "-name" || a == "-iname") && pattern == nil && i+1 < len(args) && !strings.ContainsAny(args[i+1], `[]\`):
+			i++
+			pattern = globToRegex(args[i], a == "-iname")
+		case i == 0 && !strings.HasPrefix(a, "-") && a != "!" && a != "(":
 			dir = a
+		default:
+			return "", nil, false
 		}
 	}
-	return dir, pattern
+	return dir, pattern, true
 }
 
 func globToRegex(glob string, ci bool) *regexp.Regexp {
@@ -214,30 +228,18 @@ func globToRegex(glob string, ci bool) *regexp.Regexp {
 	return re
 }
 
+// walkFiles lists the files and folders below dir, and dir itself, whose name fits pattern.
 func walkFiles(dir string, pattern *regexp.Regexp) []string {
 	var results []string
-	queue := []string{dir}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		entries, err := os.ReadDir(cur)
-		if err != nil {
-			continue
+	_ = filepath.WalkDir(dir, func(full string, e fs.DirEntry, err error) error {
+		if e != nil && (pattern == nil || pattern.MatchString(e.Name())) {
+			results = append(results, findPath(dir, full))
 		}
-		for _, e := range entries {
-			full := filepath.Join(cur, e.Name())
-			switch {
-			case e.IsDir():
-				if e.Name() != "node_modules" && e.Name() != ".git" {
-					queue = append(queue, full)
-				}
-			case e.Type().IsRegular():
-				if pattern == nil || pattern.MatchString(e.Name()) {
-					results = append(results, findPath(dir, full))
-				}
-			}
+		if err != nil && e != nil && e.IsDir() {
+			return fs.SkipDir
 		}
-	}
+		return nil
+	})
 	return results
 }
 
@@ -248,13 +250,16 @@ func findPath(dir, full string) string {
 	if err != nil {
 		return filepath.ToSlash(full)
 	}
+	if rel == "." {
+		return filepath.ToSlash(dir)
+	}
 	return strings.TrimSuffix(filepath.ToSlash(dir), "/") + "/" + filepath.ToSlash(rel)
 }
 
 // ---- diff ------------------------------------------------------------------
 
 func HandleDiff(args []string, ultra bool, cfg config.Config) Result {
-	r := run.Run("diff", args)
+	r := execute("diff", args)
 	raw := combined(r)
 	var filtered string
 	switch {
@@ -264,7 +269,7 @@ func HandleDiff(args []string, ultra bool, cfg config.Config) Result {
 		filtered = util.FocusLines(strings.TrimSpace(util.StripAnsi(raw)), cfg.Filters.MaxOutputLines)
 	default:
 		// Unified output (-u) is compacted like git diff; other formats pass through, capped.
-		if filtered = compactPatch(r.Stdout, cfg.Filters.Git.DiffMaxLines); filtered == "" {
+		if filtered = compactPatch(r.Stdout, cfg.Filters.Git.DiffMaxLines, contextLines(args)); filtered == "" {
 			filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
 		}
 	}

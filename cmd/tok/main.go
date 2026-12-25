@@ -19,7 +19,6 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/constants"
 	"github.com/Kevalgor12/tok-proxy/internal/doctor"
-	"github.com/Kevalgor12/tok-proxy/internal/filter"
 	"github.com/Kevalgor12/tok-proxy/internal/handlers"
 	"github.com/Kevalgor12/tok-proxy/internal/hook"
 	"github.com/Kevalgor12/tok-proxy/internal/install"
@@ -362,7 +361,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "tsc":
 		return h(handlers.HandleTsc(cmdArgs, u))
 	case "jest", "vitest", "mocha":
-		return h(handlers.HandleTestRunner(command, cmdArgs, u))
+		return h(handlers.HandleJsTests(command, cmdArgs, u))
 	case "eslint", "biome", "prettier":
 		return h(handlers.HandleLint(command, cmdArgs, u))
 	case "ls":
@@ -372,7 +371,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "cat", "read":
 		return h(handlers.HandleCat(cmdArgs, u, cfg))
 	case "smart":
-		return h(handlers.HandleSmart(cmdArgs, u))
+		return h(handlers.HandleSmart(cmdArgs))
 	case "grep", "rg":
 		return h(handlers.HandleGrep(command, cmdArgs, u, cfg))
 	case "find":
@@ -380,7 +379,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "diff":
 		return h(handlers.HandleDiff(cmdArgs, u, cfg))
 	case "json":
-		return h(handlers.HandleJson(cmdArgs, u))
+		return h(handlers.HandleJson(cmdArgs))
 	case "docker":
 		return h(handlers.HandleDocker(cmdArgs, u))
 	case "kubectl":
@@ -388,7 +387,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "gh":
 		return h(handlers.HandleGh(cmdArgs, u))
 	case "pytest", "rspec", "rake", "playwright":
-		return h(handlers.HandleMoreTests(command, cmdArgs, u))
+		return h(handlers.HandleTests(command, cmdArgs, u))
 	case "go":
 		return h(handlers.HandleGo(cmdArgs, u))
 	case "cargo":
@@ -402,7 +401,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "next":
 		return h(handlers.HandleNext(cmdArgs, u))
 	case "pip", "pip3":
-		return h(handlers.HandlePip(cmdArgs, u))
+		return h(handlers.HandlePip(command, cmdArgs, u))
 	case "uv":
 		return h(handlers.HandleUv(cmdArgs, u))
 	case "bundle":
@@ -420,33 +419,23 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "wget":
 		return h(handlers.HandleWget(cmdArgs, u))
 	case "env", "printenv":
-		envArgs := cmdArgs
-		if command == "printenv" {
-			envArgs = append([]string{"__printenv__"}, cmdArgs...)
-		}
-		return h(handlers.HandleEnv(envArgs, u))
+		return h(handlers.HandleEnv(command, cmdArgs, u))
 
 	case "err":
 		if len(cmdArgs) == 0 {
 			return p("usage: tok err <cmd> [args]", 2)
 		}
-		r := run.Run(cmdArgs[0], cmdArgs[1:])
-		return h(handlers.Result{Filtered: r.Stderr, Exit: r.ExitCode, Raw: rawOf(r), CmdType: "err:" + registry.SafeName(cmdArgs[0]), ExecMs: r.ExecMs})
+		return h(handlers.HandleErr(cmdArgs[0], cmdArgs[1:]))
 	case "proxy":
 		if len(cmdArgs) == 0 {
 			return p("usage: tok proxy <cmd> [args]", 2)
 		}
-		r := run.Run(cmdArgs[0], cmdArgs[1:])
-		raw := rawOf(r)
-		return h(handlers.Result{Filtered: raw, Exit: r.ExitCode, Raw: raw, CmdType: "proxy:" + registry.SafeName(cmdArgs[0]), ExecMs: r.ExecMs})
+		return h(handlers.HandleProxy(cmdArgs[0], cmdArgs[1:]))
 	case "summary":
 		if len(cmdArgs) == 0 {
 			return p("usage: tok summary <cmd> [args]", 2)
 		}
-		r := run.Run(cmdArgs[0], cmdArgs[1:])
-		raw := rawOf(r)
-		filtered := util.Truncate(util.StripAnsi(filter.DeduplicateLines(raw)), 30)
-		return h(handlers.Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "summary:" + registry.SafeName(cmdArgs[0]), ExecMs: r.ExecMs})
+		return h(handlers.HandleSummary(cmdArgs[0], cmdArgs[1:]))
 
 	case "gain":
 		format, ok := oneOf(cmdArgs, "format", "json")
@@ -529,14 +518,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		}, "\n"), 0)
 
 	default:
-		// Unknown command: run it and apply a generic dedup + truncate filter.
-		r := run.Run(command, cmdArgs)
-		raw := rawOf(r)
-		filtered := util.Truncate(util.StripAnsi(filter.DeduplicateLines(raw)), cfg.Filters.MaxOutputLines)
-		if filtered == "" {
-			filtered = raw
-		}
-		return h(handlers.Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: registry.SafeName(command), ExecMs: r.ExecMs})
+		return h(handlers.HandleOther(command, cmdArgs, u, cfg.Filters.MaxOutputLines))
 	}
 }
 
@@ -804,11 +786,4 @@ MAINTENANCE
   init --show             Same as verify
   version
 `
-}
-
-func rawOf(r run.Result) string {
-	if r.Stderr != "" {
-		return r.Stdout + "\n" + r.Stderr
-	}
-	return r.Stdout
 }

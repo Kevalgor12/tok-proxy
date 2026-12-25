@@ -31,9 +31,8 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 	if !passthrough {
 		useArgs = append(grepLineFlags(tool, args), args...)
 	}
-	r := run.Run(tool, useArgs)
-	raw := combined(r)
-	cmdType := tool
+	r := execute(tool, useArgs)
+	raw, out := combined(r), r.Stdout
 	window := run.HeadLines > 0 || run.TailLines > 0
 	errOut := ""
 	if window {
@@ -48,26 +47,29 @@ func HandleGrep(tool string, args []string, ultra bool, cfg config.Config) Resul
 			filtered = "0"
 		}
 	case passthrough && window:
-		filtered = strings.TrimRight(util.StripAnsi(raw), "\n")
+		filtered = strings.TrimRight(util.StripAnsi(out), "\n")
 	case passthrough:
-		filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
+		filtered = util.HeadTail(strings.TrimRight(util.StripAnsi(out), "\n"), cfg.Filters.MaxOutputLines, cfg.Filters.MaxOutputLines/3)
 	case window && !ultra:
-		filtered = grepLines(raw)
+		filtered = grepLines(out, grepPattern(tool, args))
 	default:
-		filtered = groupGrepMatches(raw, ultra, cfg.Filters.Grep.MaxMatches)
+		filtered = groupGrepMatches(out, ultra, cfg.Filters.Grep.MaxMatches, grepPattern(tool, args))
 		if filtered == "" {
-			// Nothing parsed as a match: an error, or a format tok doesn't know. Show it.
-			filtered = util.FocusLines(strings.TrimRight(util.StripAnsi(raw), "\n"), cfg.Filters.MaxOutputLines)
+			// Nothing parsed as a match, so it is a format tok doesn't know. Show it.
+			filtered = util.FocusLines(strings.TrimRight(util.StripAnsi(out), "\n"), cfg.Filters.MaxOutputLines)
 		}
 	}
-	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: cmdType, ExecMs: r.ExecMs, Stderr: errOut}
+	if notes := tidy(r.Stderr); notes != "" && !window {
+		filtered = strings.TrimLeft(filtered+"\n"+util.FocusLines(notes, lines(successLines, ultra)), "\n")
+	}
+	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: tool, ExecMs: r.ExecMs, Stderr: errOut}
 }
 
 // grepLines prints path:line:content matches one per line, in their order, for output that a
 // pipe after tok cuts by lines. A file's path is written on its first line only, and every
 // line stays a line, so whatever lines the pipe keeps, each match still shows its file:
 // the first line tok prints always carries a path.
-func grepLines(raw string) string {
+func grepLines(raw string, pattern *regexp.Regexp) string {
 	var out []string
 	current := ""
 	for _, line := range strings.Split(strings.TrimRight(util.StripAnsi(raw), "\n"), "\n") {
@@ -78,7 +80,7 @@ func grepLines(raw string) string {
 			current = ""
 			continue
 		}
-		content := util.ClipLine(strings.TrimSpace(m[3]), grepClipLine)
+		content := clipMatch(strings.TrimSpace(m[3]), pattern)
 		if m[1] == current {
 			out = append(out, fmt.Sprintf("  %s: %s", m[2], content))
 			continue
@@ -88,6 +90,80 @@ func grepLines(raw string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// clipMatch shortens a long line to the part around its match.
+func clipMatch(line string, pattern *regexp.Regexp) string {
+	at := 0
+	if pattern != nil && len(line) > grepClipLine {
+		if loc := pattern.FindStringIndex(line); loc != nil {
+			at = loc[0]
+		}
+	}
+	return util.ClipAround(line, at, grepClipLine)
+}
+
+// grepPattern returns what grep or rg looks for, or nil for a pattern that Go can't read. It only
+// says which part of a long line to show.
+func grepPattern(tool string, args []string) *regexp.Regexp {
+	valueFlags := grepValueFlags(tool) + "ABC"
+	pattern, given, flags := "", false, ""
+	extended, fixed := tool == "rg", false
+	for i := 0; i < len(args) && !given; i++ {
+		a := args[i]
+		switch {
+		case a == "--" && i+1 < len(args):
+			pattern, given = args[i+1], true
+		case strings.HasPrefix(a, "--regexp="):
+			pattern, given = a[len("--regexp="):], true
+		case strings.HasPrefix(a, "--"):
+			extended = extended || a == "--extended-regexp" || a == "--perl-regexp"
+			fixed = fixed || a == "--fixed-strings"
+			if a == "--ignore-case" {
+				flags = "(?i)"
+			}
+		case len(a) > 1 && a[0] == '-':
+			for j, ch := range a[1:] {
+				if !strings.ContainsRune(valueFlags, ch) || ch == 'E' {
+					extended = extended || ch == 'E' || ch == 'P'
+					fixed = fixed || ch == 'F'
+					if ch == 'i' {
+						flags = "(?i)"
+					}
+					continue
+				}
+				value := a[j+2:]
+				if value == "" && i+1 < len(args) {
+					i++
+					value = args[i]
+				}
+				if ch == 'e' {
+					pattern, given = value, true
+				}
+				break
+			}
+		default:
+			pattern, given = a, true
+		}
+	}
+	if fixed {
+		pattern = regexp.QuoteMeta(pattern)
+	} else if !extended {
+		pattern = basicRe.ReplaceAllStringFunc(pattern, func(s string) string {
+			if s[0] == '\\' {
+				return s[1:]
+			}
+			return "\\" + s
+		})
+	}
+	re, err := regexp.Compile(flags + pattern)
+	if err != nil || !given {
+		return nil
+	}
+	return re
+}
+
+// basicRe matches the signs that mean the opposite with a backslash in grep's basic patterns.
+var basicRe = regexp.MustCompile(`\\?[|(){}+?]`)
 
 // grepValueFlags are the short options that take a value (the rest of the cluster or the next
 // argument), so the letters after them are not options. They differ: rg's -r is --replace.
@@ -100,7 +176,7 @@ func grepValueFlags(tool string) string {
 
 // grepPassthrough reports whether the arguments ask for output that isn't one match per
 // line: counts (-c), file lists (-l, -L, --files), quiet mode (-q), context (-A/-B/-C, -NUM),
-// no file names (-h, -I), no line numbers (-N), null separators (-Z), or JSON.
+// no file names (-h, -I), no line numbers (-N), null separators (-Z, and -z for grep), or JSON.
 func grepPassthrough(tool string, args []string) bool {
 	valueFlags := grepValueFlags(tool)
 	for i := 0; i < len(args); i++ {
@@ -121,7 +197,7 @@ func grepPassthrough(tool string, args []string) bool {
 			continue
 		}
 		for j, ch := range a[1:] {
-			if strings.ContainsRune("clLqZABChIN0123456789", ch) {
+			if strings.ContainsRune("clLqZABChIN0123456789", ch) || ch == 'z' && tool == "grep" {
 				return true
 			}
 			if strings.ContainsRune(valueFlags, ch) {
@@ -176,7 +252,7 @@ var grepLineRe = regexp.MustCompile(`^(.+?):(\d+):(.*)$`)
 
 // groupGrepMatches groups path:line:content lines by file. It returns "" when no line
 // parses as a match.
-func groupGrepMatches(raw string, ultra bool, maxMatches int) string {
+func groupGrepMatches(raw string, ultra bool, maxMatches int, pattern *regexp.Regexp) string {
 	type match struct {
 		line    string
 		content string
@@ -192,7 +268,7 @@ func groupGrepMatches(raw string, ultra bool, maxMatches int) string {
 		}
 		m := grepLineRe.FindStringSubmatch(line)
 		if m == nil {
-			other = append(other, line) // "Binary file x matches", warnings
+			other = append(other, line) // "Binary file x matches"
 			continue
 		}
 		total++
@@ -205,12 +281,18 @@ func groupGrepMatches(raw string, ultra bool, maxMatches int) string {
 		return ""
 	}
 
+	if len(other) > 5 {
+		other = append(other[:5:5], fmt.Sprintf("[+%d more lines]", len(other)-5))
+	}
 	if ultra {
 		var parts []string
 		for _, file := range fileOrder {
 			parts = append(parts, fmt.Sprintf("%s:%d", file, len(byFile[file])))
 		}
-		return strings.Join(limit(parts, 8), " ")
+		if len(parts) > 8 {
+			parts = append(parts[:8], fmt.Sprintf("\n[+%d more files]", len(parts)-8))
+		}
+		return strings.Join(append([]string{strings.Join(parts, " ")}, other...), "\n")
 	}
 
 	perFile := grepPerFile
@@ -232,15 +314,12 @@ func groupGrepMatches(raw string, ultra bool, maxMatches int) string {
 		out = append(out, file)
 		n := min(len(ms), perFile, maxMatches-shown)
 		for _, m := range ms[:n] {
-			out = append(out, fmt.Sprintf("  %s: %s", m.line, util.ClipLine(m.content, grepClipLine)))
+			out = append(out, fmt.Sprintf("  %s: %s", m.line, clipMatch(m.content, pattern)))
 		}
 		if n < len(ms) {
 			out = append(out, fmt.Sprintf("  [+%d more in this file]", len(ms)-n))
 		}
 		shown += n
 	}
-	if len(other) > 0 {
-		out = append(out, limit(other, 5)...)
-	}
-	return strings.Join(out, "\n")
+	return strings.Join(append(out, other...), "\n")
 }

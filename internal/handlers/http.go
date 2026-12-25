@@ -4,76 +4,75 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/filter"
-	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-// HTTP fetchers (curl/wget) and env. curl/wget bodies are only compressed when
-// large (JSON -> structure, otherwise dedup+truncate); env is redacted to keys
-// only so secrets never reach the model.
+// HTTP fetchers (curl, wget) and env.
 
-func HandleCurl(args []string, ultra bool) Result {
-	r := run.Run("curl", args)
-	raw := combined(r)
-	filtered := summarizeBody(firstNonEmpty(r.Stdout, raw), ultra)
-	return finalizeRaw(filtered, r, raw, "curl")
-}
-
-var (
-	wgetSavedRe  = regexp.MustCompile(`saved\s+\[(\d+)(?:/\d+)?\]`)
-	wgetStatusRe = regexp.MustCompile(`HTTP request sent.*?\s(\d{3})\b`)
-	wgetErrRe    = regexp.MustCompile(`(?i)error|failed|unable`)
-	envVarRe     = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=`)
-	htmlDocRe    = regexp.MustCompile(`(?i)^\s*<(!doctype|html)`)
-	htmlTagRe    = regexp.MustCompile(`<[^>]+>`)
-	whitespaceRe = regexp.MustCompile(`\s+`)
-	htmlTitleRe  = regexp.MustCompile(`(?i)<title>([^<]+)</title>`)
+const (
+	smallBody = 2000 // a JSON body up to this size is shown as it is
+	longLine  = 2000 // characters kept of one line, such as minified code
+	pageText  = 3000 // characters kept of a web page's text
 )
 
-func HandleWget(args []string, ultra bool) Result {
-	r := run.Run("wget", args)
-	raw := combined(r)
-	clean := util.StripAnsi(raw)
-	var filtered string
+var (
+	// curlMeter matches the progress meter that curl prints when its output is captured.
+	curlMeter = regexp.MustCompile(`^(?:\s*% Total\s.*|\s+Dload\s+Upload\s.*|\s*\d+\s+[\d.]+[kMG]?\s.*(?:--:--:--|\d+:\d\d:\d\d).*)$`)
+	wgetNoise = regexp.MustCompile(`^(?:--\d{4}-\d\d-\d\d .*|Resolving .*\.\.\. [0-9a-f.:, ]+|Connecting to .*\.\.\. connected\.|Reusing existing connection .*|Length: .*|Saving to: .*|\s*\d+K [ .]+.*|\S.*\s\d+%\[.*)$`)
 
+	wgetDone     = regexp.MustCompile(`^(?:HTTP request sent, awaiting response\.\.\. (?:200 OK)?|\d{4}-\d\d-\d\d .* - written to stdout .*)$`)
+	htmlDocRe    = regexp.MustCompile(`(?i)^\s*<(!doctype html|html)`)
+	htmlUnseenRe = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->`)
+	htmlTagRe    = regexp.MustCompile(`<[^>]+>`)
+	whitespaceRe = regexp.MustCompile(`\s+`)
+	htmlTitleRe  = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
+)
+
+func HandleCurl(args []string, ultra bool) Result {
+	r := execute("curl", args)
+	raw := combined(r)
+	notes := tidy(r.Stderr, curlMeter)
+	body := shortBody(r.Stdout, ultra)
 	switch {
-	case r.ExitCode == 0 && wgetToStdout(args):
-		// -O - prints the download itself: it is the output, as with curl.
-		filtered = summarizeBody(r.Stdout, ultra)
-	case wgetSavedRe.MatchString(clean):
-		size := util.FormatBytes(atoi(wgetSavedRe.FindStringSubmatch(clean)[1]))
-		if ultra {
-			filtered = "✓" + size
-		} else {
-			filtered = "✓ downloaded " + size
-			if s := wgetStatusRe.FindStringSubmatch(clean); s != nil {
-				filtered += " (HTTP " + s[1] + ")"
-			}
-		}
-	case r.ExitCode != 0:
-		var errs []string
-		for _, l := range strings.Split(clean, "\n") {
-			if wgetErrRe.MatchString(l) {
-				errs = append(errs, l)
-			}
-		}
-		filtered = strings.Join(limit(errs, 5), "\n")
-		if filtered == "" {
-			filtered = util.Truncate(clean, 8)
-		}
-	default:
-		if ultra {
-			filtered = "✓"
-		} else {
-			filtered = "✓ ok"
-		}
+	case body == "" && notes == "" && r.ExitCode == 0 && !curlToFile(args):
+		body = "(empty response)"
+	case body == "":
+		body = notes
+	case notes != "":
+		body = notes + "\n" + body // curl prints the headers of -v before the body
 	}
-	return finalizeRaw(filtered, r, raw, "wget")
+	return finalize(body, r, raw, "curl")
+}
+
+// curlToFile reports whether curl saves the response instead of printing it.
+func curlToFile(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		if strings.HasPrefix(a, "--") {
+			name, _, _ := strings.Cut(a, "=")
+			return name == "--output" || name == "--remote-name" || name == "--remote-name-all" || name == "--upload-file"
+		}
+		return strings.HasPrefix(a, "-") && strings.ContainsAny(a, "oOT")
+	})
+}
+
+func HandleWget(args []string, ultra bool) Result {
+	r := execute("wget", args)
+	if r.ExitCode == 0 && wgetToStdout(args) {
+		// The download itself is the output, as with curl.
+		body := firstNonEmpty(shortBody(r.Stdout, ultra), "(empty response)")
+		if notes := tidy(r.Stderr, wgetNoise, wgetDone); notes != "" {
+			body = notes + "\n" + body // such as the headers, with -S
+		}
+		return finalize(body, r, combined(r), "wget")
+	}
+	return messages("wget", r, ultra, wgetNoise)
 }
 
 // wgetToStdout reports whether wget writes the download to stdout: -O -, -O-, a cluster
@@ -103,91 +102,101 @@ func wgetToStdout(args []string) bool {
 	return false
 }
 
-// HandleEnv shows variable NAMES only. Values commonly hold tokens and secrets, so
-// we never echo them to the model.
-func HandleEnv(args []string, ultra bool) Result {
-	bin := "env"
-	realArgs := args
-	if len(args) > 0 && args[0] == "__printenv__" {
-		bin = "printenv"
-		realArgs = args[1:]
-	}
-	r := run.Run(bin, realArgs)
+// HandleEnv shows the names of the environment variables, without their values, which often hold
+// tokens and secrets. It doesn't touch the output of a program that env runs, or the one value
+// that printenv is asked for.
+func HandleEnv(program string, args []string, ultra bool) Result {
+	r := execute(program, args)
 	raw := combined(r)
+	set, lists := envLists(program, args)
+	if !lists || r.ExitCode != 0 {
+		return content("env", r, ultra)
+	}
 
+	// Only names that tok knows count, since a line of a long value can look like one.
+	known := map[string]bool{}
+	for _, v := range append(os.Environ(), set...) {
+		name, _, _ := strings.Cut(v, "=")
+		known[strings.ToUpper(name)] = true
+	}
 	var keys []string
-	for _, l := range strings.Split(util.StripAnsi(r.Stdout), "\n") {
-		if m := envVarRe.FindStringSubmatch(l); m != nil {
-			keys = append(keys, m[1])
+	for _, l := range strings.FieldsFunc(r.Stdout, func(c rune) bool { return c == '\n' || c == 0 }) {
+		if name, _, ok := strings.Cut(l, "="); ok && name != "" && known[strings.ToUpper(name)] {
+			keys = append(keys, name)
 		}
 	}
 	sort.Strings(keys)
-
-	var filtered string
-	switch {
-	case len(keys) == 0:
-		filtered = util.Truncate(strings.TrimSpace(util.StripAnsi(raw)), 10)
-	case ultra:
-		filtered = fmt.Sprintf("%d vars", len(keys))
-	default:
-		filtered = fmt.Sprintf("%d environment variables (values redacted):\n%s", len(keys), strings.Join(keys, ", "))
-	}
-	if filtered == "" {
-		filtered = "ok"
-	}
-	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "env", ExecMs: r.ExecMs, Private: len(keys) > 0}
+	filtered := fmt.Sprintf("%d environment variables (values redacted):\n%s", len(keys), strings.Join(keys, ", "))
+	return Result{Filtered: filtered, Exit: r.ExitCode, Raw: raw, CmdType: "env", ExecMs: r.ExecMs, Private: true}
 }
 
-func summarizeBody(body string, ultra bool) string {
+// envLists reports whether env or printenv lists the whole environment, and returns the variables
+// that args set.
+func envLists(program string, args []string) (set []string, lists bool) {
+	if program == "printenv" {
+		return nil, len(positionals(args)) == 0
+	}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-u" || a == "-C" || a == "--unset" || a == "--chdir":
+			i++
+		case strings.HasPrefix(a, "-S") || strings.HasPrefix(a, "--split-string") || a == "--help" || a == "--version":
+			return nil, false
+		case strings.HasPrefix(a, "-"):
+		case strings.Contains(a, "="):
+			set = append(set, a)
+		default:
+			return nil, false // the program to run
+		}
+	}
+	return set, true
+}
+
+// shortBody shortens a response: a large JSON document to its structure, a web page to its
+// text, and anything else to its first and last lines. What is cut is marked.
+func shortBody(body string, ultra bool) string {
 	clean := strings.TrimSpace(util.StripAnsi(body))
-	if clean == "" {
-		if ultra {
-			return "(empty)"
-		}
-		return "(empty response)"
-	}
-
-	// JSON -> collapse to a key/type skeleton when large.
 	var parsed any
-	if json.Unmarshal([]byte(clean), &parsed) == nil {
-		switch parsed.(type) {
-		case map[string]any, []any:
-			size := len(clean)
-			if size <= 800 {
-				return clean
-			}
-			structure := jsonStringify(filter.ExtractStructure(parsed), !ultra)
-			return fmt.Sprintf("JSON response (%s), structure:\n%s",
-				util.FormatBytes(size), util.Truncate(structure, ternInt(ultra, 20, 60)))
-		}
+	if len(clean) > smallBody && json.Unmarshal([]byte(clean), &parsed) == nil {
+		structure := jsonStringify(filter.ExtractStructure(parsed))
+		return fmt.Sprintf("JSON (%s), structure only:\n%s\n[+%d more characters]",
+			util.FormatBytes(len(clean)), cutMiddle(structure, ultra), max(len(clean)-len(structure), 1))
 	}
-
-	// HTML -> strip tags, note size.
 	if htmlDocRe.MatchString(clean) {
-		text := strings.TrimSpace(whitespaceRe.ReplaceAllString(htmlTagRe.ReplaceAllString(clean, " "), " "))
+		text := htmlTagRe.ReplaceAllString(htmlUnseenRe.ReplaceAllString(clean, " "), " ")
+		text = strings.TrimSpace(whitespaceRe.ReplaceAllString(text, " "))
 		head := fmt.Sprintf("HTML (%s)", util.FormatBytes(len(clean)))
 		if t := htmlTitleRe.FindStringSubmatch(clean); t != nil {
-			head += fmt.Sprintf(` - "%s"`, strings.TrimSpace(t[1]))
+			head += fmt.Sprintf(" %q", strings.TrimSpace(t[1]))
 		}
-		return fmt.Sprintf("%s: %s", head, util.Truncate(text, ternInt(ultra, 3, 8)))
+		shown := []rune(text)
+		shown = limit(shown, lines(pageText, ultra))
+		return fmt.Sprintf("%s, text only:\n%s\n[+%d more characters]", head, string(shown), max(len(clean)-len(string(shown)), 1))
 	}
-
-	lines := strings.Split(clean, "\n")
-	if len(lines) <= ternInt(ultra, 8, 40) {
-		return clean
-	}
-	return util.Truncate(filter.DeduplicateLines(clean), ternInt(ultra, 8, 40))
+	return clipLines(cutMiddle(clean, ultra))
 }
 
-// jsonStringify marshals with no HTML escaping, an optional 2-space indent, and no
-// trailing newline.
-func jsonStringify(v any, indent bool) string {
+// clipLines cuts very long lines and says how much of them is missing.
+func clipLines(text string) string {
+	rows := strings.Split(text, "\n")
+	left := 0
+	for i, row := range rows {
+		if runes := []rune(row); len(runes) > longLine {
+			rows[i] = string(runes[:longLine])
+			left += len(runes) - longLine
+		}
+	}
+	if left > 0 {
+		rows = append(rows, fmt.Sprintf("[+%d more characters]", left))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func jsonStringify(v any) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if indent {
-		enc.SetIndent("", "  ")
-	}
+	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
 		return ""
 	}

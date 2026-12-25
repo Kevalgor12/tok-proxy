@@ -29,6 +29,7 @@ func TestGrepPassthrough(t *testing.T) {
 		"-m 5 foo .":                 false,
 		"--count foo":                true,
 		"-- -c a.go":                 false,
+		"-Pzo foo a.go":              true,
 	}
 	for in, want := range cases {
 		if got := grepPassthrough("grep", strings.Fields(in)); got != want {
@@ -36,9 +37,31 @@ func TestGrepPassthrough(t *testing.T) {
 		}
 	}
 	// rg's -r and -g take a value, so letters after them are not options.
-	for in, want := range map[string]bool{"-g *.ts foo": false, "-r x -c foo": true, "-rc foo": false, "-l foo": true} {
+	for in, want := range map[string]bool{"-g *.ts foo": false, "-r x -c foo": true, "-rc foo": false, "-l foo": true, "-z foo": false} {
 		if got := grepPassthrough("rg", strings.Fields(in)); got != want {
 			t.Errorf("rg grepPassthrough(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// A long line is shown around its match.
+func TestClipMatch(t *testing.T) {
+	line := strings.Repeat("a", 300) + "find(Me)" + strings.Repeat("b", 300)
+	for args, want := range map[string]string{
+		"grep -rn find(Me) .":       "find(Me)",
+		"grep -rnE find\\(Me\\) .":  "find(Me)",
+		"grep -rnF find(Me) .":      "find(Me)",
+		"grep -rni -e FIND .":       "find(Me)",
+		"grep -rn no\\|find .":      "find(Me)",
+		"grep -m 5 -rn find .":      "find(Me)",
+		"grep --regexp=find -rn .":  "find(Me)",
+		"rg -g *.ts find\\(Me\\) .": "find(Me)",
+		"rg (?<=x)y .":              "aaaa", // Go can't read it
+	} {
+		argv := strings.Fields(args)
+		got := clipMatch(line, grepPattern(argv[0], argv[1:]))
+		if !strings.Contains(got, want) || len(got) > grepClipLine+40 {
+			t.Errorf("%s: %q", args, got)
 		}
 	}
 }
@@ -67,7 +90,7 @@ func TestGroupGrepMatchesCaps(t *testing.T) {
 			lines = append(lines, fmt.Sprintf("pkg/f%02d.go:%d:   match %d", f, l, l))
 		}
 	}
-	got := groupGrepMatches(strings.Join(lines, "\n"), false, 100)
+	got := groupGrepMatches(strings.Join(lines, "\n"), false, 100, nil)
 	if !strings.Contains(got, "pkg/f00.go\n  1: match 1") {
 		t.Errorf("first file missing:\n%s", got)
 	}
@@ -78,11 +101,11 @@ func TestGroupGrepMatchesCaps(t *testing.T) {
 		t.Errorf("overall cap not marked:\n%s", got[len(got)-200:])
 	}
 	// A single file shows up to the overall budget.
-	one := groupGrepMatches(strings.Join(lines[:12], "\n"), false, 100)
+	one := groupGrepMatches(strings.Join(lines[:12], "\n"), false, 100, nil)
 	if strings.Contains(one, "more in this file") || !strings.Contains(one, "12: match 12") {
 		t.Errorf("single file was capped:\n%s", one)
 	}
-	long := groupGrepMatches("a.go:1:"+strings.Repeat("x", 500), false, 100)
+	long := groupGrepMatches("a.go:1:"+strings.Repeat("x", 500), false, 100, nil)
 	if !strings.Contains(long, "+340 chars") {
 		t.Errorf("long line not clipped: %q", long)
 	}
@@ -95,7 +118,7 @@ func TestGrepLines(t *testing.T) {
 		"src/b.go:3:func B() {}\n" +
 		"Binary file src/c.bin matches\n" +
 		"src/b.go:9:" + strings.Repeat("x", 300) + "\n"
-	got := strings.Split(grepLines(raw), "\n")
+	got := strings.Split(grepLines(raw, nil), "\n")
 	want := []string{
 		"src/a.go:12: func A() {",
 		"  15: return A",
