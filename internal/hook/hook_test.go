@@ -73,6 +73,46 @@ func TestHooksWithoutTokOnPath(t *testing.T) {
 	}
 }
 
+// The hooks don't touch what the user has excluded in the config.
+func TestHooksLeaveExcludedCommandsAlone(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TOK_HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"excludeCommands": ["git"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const claude, antigravity, windsurf = `{"tool_name":"Bash","tool_input":{"command":"%s"}}`, `{"toolCall":{"args":{"CommandLine":"%s"}}}`, `{"tool_info":{"command_line":"%s"}}`
+	with := func(payload, cmd string) string { return strings.Replace(payload, "%s", cmd, 1) }
+	if out, _ := BuildClaudeHookOutput(with(claude, "git status && ls")); !strings.Contains(out, `"command":"git status && tok --no-cache ls"`) {
+		t.Errorf("Claude Code: %s", out)
+	}
+	if out, ok := BuildClaudeHookOutput(with(claude, "git status")); ok {
+		t.Errorf("Claude Code: %s", out)
+	}
+	if out := BuildAntigravityHookOutput(with(antigravity, "git status")); out != "{}" {
+		t.Errorf("Antigravity: %s", out)
+	}
+	if out := BuildCursorHookOutput(`{"command":"git status"}`); !strings.Contains(out, `"allow"`) {
+		t.Errorf("Cursor's guard: %s", out)
+	}
+	if msg, block := BuildWindsurfGuard(with(windsurf, "git status")); block {
+		t.Errorf("Windsurf's guard: %s", msg)
+	}
+	if out, ok := SelfTestClaudeHookOutput(with(claude, "git status")); !ok {
+		t.Errorf("the self-test depends on the config: %s", out)
+	}
+}
+
+// Claude Code takes exit code 1 of grep for "no match", but of tok for an error. Cursor makes no
+// difference between them.
+func TestExitCodeOfGrep(t *testing.T) {
+	if out, _ := BuildClaudeHookOutput(`{"tool_name":"Bash","tool_input":{"command":"grep -rn TODO ."}}`); !strings.Contains(out, `"command":"tok --exit-zero grep -rn TODO ."`) {
+		t.Errorf("Claude Code: %s", out)
+	}
+	if out, _ := BuildClaudeHookOutput(`{"tool_name":"Shell","tool_input":{"command":"grep -rn TODO ."}}`); !strings.Contains(out, `"command":"tok grep -rn TODO ."`) {
+		t.Errorf("Cursor: %s", out)
+	}
+}
+
 func TestBuildClaudeHookOutputSubagentSkipsCache(t *testing.T) {
 	out, ok := BuildClaudeHookOutput(`{"tool_name":"Bash","agent_id":"a1b2","tool_input":{"command":"git status"}}`)
 	if !ok || !strings.Contains(out, `"command":"tok --no-cache git status"`) {

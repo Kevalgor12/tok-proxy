@@ -1,4 +1,4 @@
-// Command tok is a CLI proxy that runs a developer command, compresses its output, and
+// Command tok is a CLI proxy that runs a developer command, shortens its output, and
 // records the token savings locally. It also serves the PreToolUse hook that AI coding
 // tools fire to rewrite Bash commands through tok automatically.
 package main
@@ -35,8 +35,9 @@ type globalFlags struct {
 	noTrack     bool
 	noCache     bool
 	noStderr    bool
-	head        int // --head N: keep the first N lines, for a following `| head -N`
-	tail        int // --tail N: keep the last N lines, for a following `| tail -N`
+	exitZero    bool // --exit-zero: exit with 0 when the command exits with 1
+	head        int  // --head N: keep the first N lines, for a following `| head -N`
+	tail        int  // --tail N: keep the last N lines, for a following `| tail -N`
 	flagErr     string
 	showHelp    bool
 	showVersion bool
@@ -65,6 +66,8 @@ flags:
 			f.noCache = true
 		case "--no-stderr":
 			f.noStderr = true
+		case "--exit-zero":
+			f.exitZero = true
 		case "--version":
 			f.showVersion = true
 		case "--help", "-h":
@@ -162,7 +165,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "tok: "+flags.flagErr)
 		os.Exit(2)
 	}
-	if flags.showHelp || len(rest) == 0 {
+	if flags.showHelp || len(rest) == 0 || len(rest) == 1 && rest[0] == "help" {
 		fmt.Print(helpText())
 		os.Exit(0)
 	}
@@ -173,6 +176,10 @@ func main() {
 		agent := ""
 		if len(rest) > 1 {
 			agent = rest[1]
+		}
+		if agent == "drain" { // see run.Drain
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
 		}
 		payload := readStdin()
 		// Cursor / Antigravity / Windsurf can't rewrite a command, so these are deny-and-retry
@@ -213,7 +220,7 @@ func main() {
 
 	// Hot path: the rewrite decision on its own. Exit codes are the protocol.
 	if rest[0] == "rewrite" {
-		rewritten, ok := registry.Rewrite(strings.Join(rest[1:], " "), registry.Options{Unfit: run.Unfit})
+		rewritten, ok := registry.Rewrite(strings.Join(rest[1:], " "), registry.Options{Unfit: run.Unfit, Excluded: config.Excluded()})
 		if !ok {
 			os.Exit(constants.ExitNoRewrite)
 		}
@@ -227,12 +234,21 @@ func main() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	run.DropStderr = flags.noStderr
 	run.HeadLines, run.TailLines = flags.head, flags.tail
+	if self, err := os.Executable(); err == nil {
+		run.Drain = []string{self, "hook", "drain"}
+	}
 	run.CleanOldTeeFiles()
 	cfg := config.Load()
 	if cfg.Filters.UltraCompact {
 		flags.ultra = true
 	}
 	db := store.Open()
+	exit := func(code int) {
+		if flags.exitZero && code == 1 {
+			code = 0
+		}
+		os.Exit(code)
+	}
 
 	command := rest[0]
 	cmdArgs := rest[1:]
@@ -241,10 +257,14 @@ func main() {
 	launcher := registry.ProgramName(command)
 	command, cmdArgs = resolveLauncher(command, cmdArgs)
 	if slices.Contains(cfg.ExcludeCommands, launcher) || slices.Contains(cfg.ExcludeCommands, command) {
-		r := run.Run(command, cmdArgs)
+		start := run.Attached
+		if flags.head > 0 || flags.tail > 0 {
+			start = run.Run
+		}
+		r := start(command, cmdArgs)
 		fmt.Print(r.Stdout)
-		fmt.Fprint(os.Stderr, r.Stderr)
-		os.Exit(r.ExitCode)
+		printLine(os.Stderr, r.Stderr)
+		exit(r.ExitCode)
 	}
 
 	if (flags.head > 0 || flags.tail > 0) && command != "grep" && command != "rg" {
@@ -260,8 +280,11 @@ func main() {
 	handler, isHandler, plain, plainExit := dispatch(db, cfg, flags, command, cmdArgs)
 
 	if !isHandler {
-		printLine(plain)
+		printLine(os.Stdout, plain)
 		os.Exit(plainExit)
+	}
+	if run.Interrupted && handler.Exit <= 0 {
+		handler.Exit = 130
 	}
 
 	raw := handler.Raw
@@ -273,14 +296,12 @@ func main() {
 		// The handler's summary would describe a run that never finished; show what the
 		// command printed before it was stopped instead.
 		filtered = strings.TrimSpace(util.FocusLines(util.StripAnsi(raw), 200)) + "\n[interrupted]"
-		if handler.Exit <= 0 {
-			handler.Exit = 130
-		}
 	}
 
-	// Output cache: swap an identical idempotent repeat for a compact marker.
+	// Output cache: swap an identical idempotent repeat for a compact marker. One that also
+	// wrote to stderr has no marker, since that part goes out in any case.
 	effective := filtered
-	if !flags.noCache && !config.ShouldSkipCache() && cache.Direct() {
+	if !flags.noCache && !config.ShouldSkipCache() && handler.Stderr == "" && run.Streamed == 0 && cache.Direct() {
 		cwd, _ := os.Getwd()
 		effective = cache.Consult(db, cfg, handler.CmdType, append(windowArgs(flags), cmdArgs...), cwd, filtered, raw, handler.Exit).Output
 	}
@@ -291,17 +312,21 @@ func main() {
 	if len(windowArgs(flags)) == 0 {
 		final = run.MaybeTee(cfg.Tee, handler.CmdType, handler.Exit, effective, raw)
 	}
-	if handler.Stderr != "" {
-		// First, as the command's own unbuffered stderr would usually come before the first
-		// block of its piped stdout.
-		fmt.Fprint(os.Stderr, handler.Stderr)
+	if run.Streamed > 0 {
+		final = "" // everything is out already
 	}
-	printLine(final)
+	// First, as the command's own unbuffered stderr would usually come before the first block of
+	// its piped stdout.
+	printLine(os.Stderr, handler.Stderr)
+	printLine(os.Stdout, final)
 
 	// Savings are the raw bytes minus everything tok printed, the tee pointer included. They
 	// are negative when tok made the output longer, and are recorded that way.
 	inBytes := len(handler.Raw) + len(handler.Stderr)
 	outBytes := len(final) + len(handler.Stderr)
+	if run.Streamed > 0 {
+		inBytes, outBytes = run.Streamed, run.Streamed
+	}
 	saved := inBytes - outBytes
 	pct := 0.0
 	if inBytes > 0 {
@@ -331,7 +356,7 @@ func main() {
 	}
 
 	run.CheckHookVersion(db)
-	os.Exit(handler.Exit)
+	exit(handler.Exit)
 }
 
 // dispatch routes a command to its handler. It returns either a handler Result (isHandler
@@ -350,6 +375,13 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		}
 		if bad := unknownArg(command, cmdArgs, strings.Fields(r.options)); bad != "" {
 			return p("tok "+command+": unknown option "+bad+"\n"+r.usage, 2)
+		}
+	}
+
+	switch command {
+	case "gain", "stats", "econ", "session":
+		if _, err := db.RowCounts(); err != nil {
+			return p(cantRead+err.Error(), 1)
 		}
 	}
 
@@ -509,7 +541,7 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 	case "version":
 		c, err := db.RowCounts()
 		if err != nil {
-			return p("tok "+constants.Version+"\nCan't read the data files: "+err.Error(), 1)
+			return p("tok "+constants.Version+"\n"+cantRead+err.Error(), 1)
 		}
 		return p(strings.Join([]string{
 			"tok " + constants.Version,
@@ -521,6 +553,8 @@ func dispatch(db *store.Store, cfg config.Config, flags globalFlags, command str
 		return h(handlers.HandleOther(command, cmdArgs, u, cfg.Filters.MaxOutputLines))
 	}
 }
+
+const cantRead = "Can't read the data files: "
 
 // reports are the commands that only print something, with their options. A trailing = marks an
 // option that takes a value.
@@ -645,8 +679,11 @@ func dispatchUsage(db *store.Store, cfg config.Config, cmdArgs []string) (handle
 			}
 			return p(msg, 2)
 		}
-		return p(usage.RunUsageLog(db, args), 0)
+		return p(usage.RunUsageLog(db, args))
 	case "models":
+		if _, err := db.RowCounts(); err != nil {
+			return p(cantRead+err.Error(), 1)
+		}
 		return p(usage.RunUsageModels(db), 0)
 	default:
 		return p("usage: tok usage ingest|log|models", 2)
@@ -694,7 +731,7 @@ func windowArgs(f globalFlags) []string {
 	return nil
 }
 
-// neverBigger returns the raw output whenever the compressed form came out longer: a summary
+// neverBigger returns the raw output whenever the shortened form came out longer: a summary
 // that costs more tokens than what the command printed defeats the purpose.
 func neverBigger(filtered, raw string) string {
 	if raw != "" && len(filtered) > len(raw) {
@@ -703,17 +740,13 @@ func neverBigger(filtered, raw string) string {
 	return filtered
 }
 
-// printLine writes s to stdout, ensuring a single trailing newline, and prints nothing for
-// an empty string.
-func printLine(s string) {
-	if s == "" {
-		return
+// printLine writes s to w, ensuring a single trailing newline, and prints nothing for an empty
+// string.
+func printLine(w io.Writer, s string) {
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
 	}
-	if strings.HasSuffix(s, "\n") {
-		fmt.Print(s)
-	} else {
-		fmt.Println(s)
-	}
+	fmt.Fprint(w, s)
 }
 
 func helpText() string {
@@ -728,6 +761,8 @@ GLOBAL FLAGS (put them before the command; flags after it go to the command)
   --no-track              Skip the local savings write for this invocation
   --no-cache              Always print the output, never "unchanged"
   --no-stderr             Discard the command's stderr (what 2>/dev/null becomes)
+  --exit-zero             Exit with 0 when the command exits with 1, which only means "no
+                          match" for grep and "different" for diff
   --head N, --tail N      grep and rg only: keep the first or last N lines, for a following
                           | head -N or | tail -N; --head stops the search there, like head
   --version               Print version and exit
@@ -752,7 +787,7 @@ PROXY COMMANDS
   ls | cat | grep | find | diff | json | smart  File commands
   tree [dir]              Compact project overview (noise folders skipped)
   err <cmd> [args]        Run a command and show only its stderr
-  proxy <cmd> [args]      Run a command and show its output as it is
+  proxy <cmd> [args]      Run a command as if tok were not there
   summary <cmd> [args]    Run a command and show 30 lines of its output at most
 
 ANALYTICS COMMANDS
@@ -770,6 +805,7 @@ ANALYTICS COMMANDS
 INTERNAL (invoked by the AI tool's hook; not for direct use)
   hook claude | antigravity   Rewrites the command in the payload on stdin, prints JSON
   hook session-start      Claude Code session start: tags the session for the output cache
+  hook drain              Reads what a program in the background still prints
   hook cursor | windsurf  Guard that blocks the plain command (init --enforce only)
   rewrite "<cmd>"         Print the rewritten command and exit with 3, or with 1 if there is none
 

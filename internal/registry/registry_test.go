@@ -258,9 +258,14 @@ func TestExplain(t *testing.T) {
 		{"for f in a b; do echo $f; done; git status", "rewritten", "for"},
 	}
 	for _, c := range cases {
-		v, p := Explain(c.cmd)
+		v, p := Explain(c.cmd, nil)
 		if v != c.verdict || p != c.program {
 			t.Errorf("Explain(%q) = %q, %q; want %q, %q", c.cmd, v, p, c.verdict, c.program)
+		}
+	}
+	for cmd, want := range map[string]string{"git log": "excluded", "npx jest": "excluded", "git log && ls": "rewritten", "ls | wc -l": "shell"} {
+		if v, _ := Explain(cmd, []string{"git", "jest"}); v != want {
+			t.Errorf("without git and jest, Explain(%q) = %q, want %q", cmd, v, want)
 		}
 	}
 }
@@ -412,6 +417,57 @@ func TestRewriteOptions(t *testing.T) {
 	} {
 		if got, _ := Rewrite(cmd, Options{Unfit: unfit}); got != want {
 			t.Errorf("Rewrite(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+
+	for cmd, want := range map[string]string{
+		"git status":                      "",
+		"/usr/bin/git status && ls":       "/usr/bin/git status && tok ls",
+		"npx jest && npx eslint .":        "npx jest && tok npx eslint .",
+		"python -m pytest && pytest":      "python -m pytest && tok pytest",
+		"pnpm exec eslint . && pnpm test": "tok pnpm exec eslint . && tok pnpm test",
+	} {
+		if got, _ := Rewrite(cmd, Options{Excluded: []string{"git", "jest", "python"}}); got != want {
+			t.Errorf("without git, jest, and python, Rewrite(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+
+	// A marker needs a line whose output Claude Code surely shows in full.
+	for cmd, want := range map[string]string{
+		"git diff":                          "tok git diff",
+		"cd a && git diff":                  "cd a && tok git diff",
+		"X=1; export Y=2; echo a; git diff": "X=1; export Y=2; echo a; tok git diff",
+		"cd $(git rev-parse --show-toplevel) && git diff": "cd $(git rev-parse --show-toplevel) && tok git diff",
+		"git diff; echo done":                             "tok git diff; echo done",
+		"git diff && ls":                                  "tok --no-cache git diff && tok --no-cache ls",
+		"make && git diff":                                "make && tok --no-cache git diff",
+		"echo $(cat a) && git diff":                       "echo $(cat a) && tok --no-cache git diff",
+		"echo a\ncat b; git diff":                         "echo a\ncat b; tok --no-cache git diff",
+		"for f in a b; do echo; done; git diff":           "for f in a b; do echo; done; tok --no-cache git diff",
+		"tok git diff && tok ls":                          "tok --no-cache git diff && tok --no-cache ls",
+	} {
+		if got, _ := Rewrite(cmd, Options{Markers: true}); got != want {
+			t.Errorf("with markers, Rewrite(%q) = %q, want %q", cmd, got, want)
+		}
+	}
+
+	// The exit code of a line is that of its last command.
+	for cmd, want := range map[string]string{
+		"grep x f":                   "tok --exit-zero grep x f",
+		"cd a && rg x;":              "cd a && tok --exit-zero rg x;",
+		"find . -name a 2>/dev/null": "tok --no-stderr --exit-zero find . -name a 2>/dev/null",
+		"diff a b 2>&1":              "tok --exit-zero diff a b 2>&1",
+		"git -C a diff --stat":       "tok --exit-zero git -C a diff --stat",
+		"git grep x":                 "tok --exit-zero git grep x",
+		"grep x f || echo none":      "tok grep x f || echo none",
+		"grep x f && git status":     "tok grep x f && tok git status",
+		"grep x f | head -5":         "tok --head 5 grep x f | head -5",
+		"git status":                 "tok git status",
+		"npm test":                   "tok npm test",
+		"grep x f; diff a b":         "tok grep x f; tok --exit-zero diff a b",
+	} {
+		if got, _ := Rewrite(cmd, Options{ExitZero: true}); got != want {
+			t.Errorf("with ExitZero, Rewrite(%q) = %q, want %q", cmd, got, want)
 		}
 	}
 

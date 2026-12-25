@@ -3,12 +3,13 @@ package hook
 import (
 	"encoding/json"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
 )
 
 // BuildCursorHookOutput implements the "deny-and-retry" guard for Cursor's beforeShellExecution
 // hook. Cursor hooks cannot rewrite a command, only allow/deny/ask, so tok can't intercept
-// silently. Instead: when the agent is about to run a command tok would compress, deny it with
+// silently. Instead: when the agent is about to run a command tok would shorten, deny it with
 // an agent_message telling the agent to re-run it as the tok-prefixed form. Everything tok does
 // not recognize is allowed untouched, so only recognized commands ever bounce.
 //
@@ -24,7 +25,7 @@ func BuildCursorHookOutput(payload string) string {
 		return allow
 	}
 
-	rewritten, ok := rewrite(obj.Command, registry.Options{}, true)
+	rewritten, ok := rewrite(obj.Command, registry.Options{Excluded: config.Excluded()}, true)
 	if !ok {
 		return allow
 	}
@@ -44,5 +45,5 @@ func BuildCursorHookOutput(payload string) string {
 // denies a recognized command.
 func guardMessage(rewritten string) string {
 	return "Intercepted by tok to save tokens. Re-run this exact command instead: " + rewritten +
-		" (tok runs the real command, compresses its output, and preserves the exit code)."
+		" (tok runs the real command, shortens its output, and keeps its exit code)."
 }

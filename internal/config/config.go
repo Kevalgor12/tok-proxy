@@ -165,6 +165,17 @@ func Load() Config {
 	return cfg
 }
 
+// Excluded returns the tools that run without tok. Unlike Load, it never writes a config file.
+func Excluded() []string {
+	cfg := struct {
+		ExcludeCommands []string `json:"excludeCommands"`
+	}{Defaults().ExcludeCommands}
+	if data, err := os.ReadFile(Path()); err == nil {
+		_ = util.DecodeJSON(data, &cfg)
+	}
+	return cfg.ExcludeCommands
+}
+
 // useDefaultsForBadValues replaces the settings whose value tok can't work with, and returns
 // an error that names one of them.
 func (cfg *Config) useDefaultsForBadValues() (err error) {

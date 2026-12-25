@@ -3,6 +3,7 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,8 +88,17 @@ func lookPath(name string) (string, error) {
 		os.Setenv(notCurrentDir, "1")
 		defer os.Unsetenv(notCurrentDir)
 	}
-	return exec.LookPath(name)
+	p, err := exec.LookPath(name)
+	if errors.Is(err, exec.ErrDot) { // it is in a relative folder on the PATH, where a shell looks too
+		return filepath.Abs(p)
+	}
+	return p, err
 }
+
+// inBackground takes a program out of the console and the process group that tok runs in.
+var inBackground = &syscall.SysProcAttr{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP}
+
+const detachedProcess = 0x8 // DETACHED_PROCESS of the Windows API
 
 // posixRuntime reports whether exe is built on the MSYS2 or Cygwin runtime, like the grep,
 // find and ls that come with Git for Windows. Started by a native program such as tok,

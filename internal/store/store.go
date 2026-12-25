@@ -188,26 +188,36 @@ func readNdjson[T any](file string) []T {
 	return out
 }
 
-func (s *Store) appendNdjson(file string, row any) {
+func appendNdjson(file string, row any) error {
 	b, err := json.Marshal(row)
 	if err != nil {
-		util.AppendErrorLog("store.append", err)
-		return
+		return err
 	}
-	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		util.AppendErrorLog("store.append", err)
-		return
+		return err
 	}
-	defer f.Close()
-	if _, err := f.Write(append(b, '\n')); err != nil {
+	// A full disk may have left half a line at the end. The row must not become a part of it.
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+			b = append([]byte{'\n'}, b...)
+		}
+	}
+	_, err = f.Write(append(b, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+func (s *Store) ReadCommands() []CommandRow { return readNdjson[CommandRow](s.commandsFile) }
+
+// AppendCommand records a command. A failure only goes to the error log.
+func (s *Store) AppendCommand(row CommandRow) {
+	if err := appendNdjson(s.commandsFile, row); err != nil {
 		util.AppendErrorLog("store.append", err)
 	}
 }
 
-func (s *Store) ReadCommands() []CommandRow      { return readNdjson[CommandRow](s.commandsFile) }
-func (s *Store) AppendCommand(row CommandRow)    { s.appendNdjson(s.commandsFile, row) }
-func (s *Store) AppendAIUsage(row AIUsageRecord) { s.appendNdjson(s.aiUsageFile, row) }
+func (s *Store) AppendAIUsage(row AIUsageRecord) error { return appendNdjson(s.aiUsageFile, row) }
 
 // The sources of AI usage records.
 const (

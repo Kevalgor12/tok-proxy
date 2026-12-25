@@ -72,6 +72,19 @@ func TestConsultShowsWhatMayBeNew(t *testing.T) {
 	if d := Consult(s, cfg, "git diff", nil, "/long", long, "", 0); d.Hit {
 		t.Error("Claude Code may not have shown all of an output this long")
 	}
+	t.Setenv("BASH_MAX_OUTPUT_LENGTH", "600") // the user lets Claude Code show less
+	Consult(s, cfg, "git diff", nil, "/less", shown, "", 0)
+	if d := Consult(s, cfg, "git diff", nil, "/less", shown, "", 0); d.Hit {
+		t.Error("a marker for output that Claude Code has cut")
+	}
+	t.Setenv("BASH_MAX_OUTPUT_LENGTH", "150000")
+	if d := Consult(s, cfg, "git diff", nil, "/long", long, "", 0); d.Hit {
+		t.Error("the limit went up")
+	}
+	Consult(s, cfg, "git diff", nil, "/less", shown, "", 0)
+	if d := Consult(s, cfg, "git diff", nil, "/less", shown, "", 0); !d.Hit {
+		t.Error("no marker below the limit")
+	}
 	t.Setenv("TOK_SESSION", "") // a caller tok knows nothing about
 	Consult(s, cfg, "git diff", nil, "/repo", shown, "", 0)
 	if d := Consult(s, cfg, "git diff", nil, "/repo", shown, "", 0); d.Hit {

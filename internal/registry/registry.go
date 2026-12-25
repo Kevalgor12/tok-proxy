@@ -20,6 +20,12 @@ type Options struct {
 	// NoCache adds --no-cache, for a caller that has not seen earlier output. A subagent
 	// starts with a fresh context, so such a marker would tell it nothing.
 	NoCache bool
+	// ExitZero adds --exit-zero where the exit code of the line is that of a command whose 1 is
+	// an answer, such as "no match" from grep. Claude Code knows these commands by their names,
+	// and would take the 1 for an error behind tok.
+	ExitZero bool
+	// Excluded names the tools and launchers that run without tok.
+	Excluded []string
 	// Unfit reports whether tok can't start a program with these arguments the way the shell
 	// does.
 	Unfit func(program string, args []string) bool
@@ -60,10 +66,25 @@ func Rewrite(input string, opts Options) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	last, printing := 0, 0
+	for i, seg := range segs {
+		if strings.TrimSpace(seg.text) != "" {
+			last = i
+		}
+		if prints(seg) {
+			printing++
+		}
+	}
+	// What several commands print may be too long together for Claude Code to show all of it, so a
+	// marker could point at output that the model has never seen.
+	opts.NoCache = opts.NoCache || opts.Markers && printing > 1
+
 	var b strings.Builder
 	rewritten := false
 	for i, seg := range segs {
 		text := seg.text
+		opts := opts
+		opts.ExitZero = opts.ExitZero && i == last
 		if t, ok := withoutCache(seg, opts); ok {
 			text, rewritten = t, true
 		} else if !seg.grouped {
@@ -97,7 +118,7 @@ func rewriteSegment(seg string, opts Options) (string, bool) {
 		return "", false
 	}
 	tool, args := toolOf(name, rest)
-	if !handled(tool, args) || leftAlone(tool, args) {
+	if !handled(tool, args) || leftAlone(tool, args) || excluded(opts.Excluded, name, tool) {
 		return "", false
 	}
 	if onWindows && gitBashTools[tool] && (slices.ContainsFunc(args, changedByGitBash) || tool == "grep" && patternIsPath(args)) {
@@ -120,6 +141,9 @@ func rewriteSegment(seg string, opts Options) (string, bool) {
 	case info.cuts():
 		rest = limitGitLog(name, rest, info.headLines())
 	}
+	if opts.ExitZero && len(info.stages) == 0 && oneIsAnswer(tool, args) {
+		flags = "--exit-zero " + flags
+	}
 	if info.dropStderr {
 		flags = "--no-stderr " + flags
 	}
@@ -132,6 +156,38 @@ func rewriteSegment(seg string, opts Options) (string, bool) {
 	}
 	at := strings.Index(seg, trimmed)
 	return seg[:at] + prefix + tok + " " + flags + program + rest + suffix + seg[at+len(trimmed):], true
+}
+
+func excluded(list []string, launcher, tool string) bool {
+	return slices.Contains(list, launcher) || slices.Contains(list, tool)
+}
+
+// prints reports whether a segment may print more than a few words.
+func prints(seg segment) bool {
+	text := strings.TrimSpace(seg.text)
+	_, core := splitPrefix(text)
+	program, _ := firstToken(core)
+	name := ProgramName(program)
+	switch {
+	case seg.grouped, strings.Contains(text, "\n"):
+		return true
+	case name == "echo", name == "printf":
+		return strings.Contains(text, "$(") || strings.Contains(text, "`")
+	}
+	return text != "" && !setupStep[name] && !assignmentRe.MatchString(program)
+}
+
+// oneIsAnswer reports whether Claude Code takes exit code 1 of a command for an answer and not for
+// an error.
+func oneIsAnswer(tool string, args []string) bool {
+	switch tool {
+	case "grep", "rg", "find", "diff":
+		return true
+	case "git":
+		words := Words(tool, args)
+		return len(words) > 0 && (words[0] == "diff" || words[0] == "grep")
+	}
+	return false
 }
 
 // withoutCache adds --no-cache to a command that runs tok itself, for a caller that has not seen
@@ -231,11 +287,12 @@ func limitGitLog(name, rest string, n int) string {
 //	"rewritten"  the hook runs it through tok
 //	"tok"        it already starts with tok
 //	"left-alone" tok has a handler for it, but it is a server, watcher, or interactive command
+//	"excluded"   tok has a handler for it, but it is on the list of tools to run without tok
 //	"shell"      tok has a handler for it, but pipes or other shell syntax make wrapping unsafe
 //	"no-rule"    tok has no handler for its program
 //
 // program is the command's main program, past any cd, export, or similar setup steps.
-func Explain(input string) (verdict, program string) {
+func Explain(input string, without []string) (verdict, program string) {
 	cmd := strings.TrimSpace(input)
 	segs, _, ok := split(cmd)
 	if !ok {
@@ -267,17 +324,20 @@ func Explain(input string) (verdict, program string) {
 	if program == "tok" {
 		return "tok", program
 	}
-	if _, ok := Rewrite(cmd, Options{}); ok {
+	if _, ok := Rewrite(cmd, Options{Excluded: without}); ok {
 		return "rewritten", program
 	}
 	if shellKeyword[program] || (!ok && setupStep[program]) {
 		return "shell", program
 	}
 	for _, p := range parts {
-		if handled(p.tool, p.args) {
-			if leftAlone(p.tool, p.args) {
-				return "left-alone", program
-			}
+		switch {
+		case !handled(p.tool, p.args):
+		case excluded(without, p.name, p.tool):
+			return "excluded", program
+		case leftAlone(p.tool, p.args):
+			return "left-alone", program
+		default:
 			return "shell", program
 		}
 	}

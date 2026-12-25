@@ -191,6 +191,15 @@ func TestReplaceFile(t *testing.T) {
 			t.Errorf("the link is gone: %v", err)
 		}
 	}
+	nowhere := filepath.Join(dir, "nowhere.json")
+	if os.Symlink(filepath.Join(dir, "missing", "settings.json"), nowhere) == nil {
+		if err := ReplaceFile(nowhere, []byte("three")); err == nil {
+			t.Error("a link that leads nowhere was replaced")
+		}
+		if info, err := os.Lstat(nowhere); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("the link that leads nowhere is gone: %v", err)
+		}
+	}
 
 	if runtime.GOOS != "windows" {
 		if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {

@@ -3,6 +3,7 @@ package hook
 import (
 	"encoding/json"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
 )
 
@@ -22,7 +23,7 @@ func BuildWindsurfGuard(payload string) (msg string, block bool) {
 		return "", false
 	}
 	cmd := obj.ToolInfo.CommandLine
-	rewritten, ok := rewrite(cmd, registry.Options{}, true)
+	rewritten, ok := rewrite(cmd, registry.Options{Excluded: config.Excluded()}, true)
 	if !ok {
 		return "", false
 	}

@@ -1,34 +1,72 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/install"
+	"github.com/Kevalgor12/tok-proxy/internal/registry"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/store"
 )
 
-// TestMain lets a test run this binary as tok itself.
+// TestMain lets a test run this binary as tok itself, or as a program that tok runs.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "print-long": // more than tok holds in memory
+			line := strings.Repeat("x", 1023) + "\n"
+			for i := 0; i < 9<<10; i++ {
+				fmt.Print(line)
+			}
+			os.Exit(3)
+		case "start-server": // goes on with the same stdout and stderr after this program
+			server := exec.Command(os.Args[0], "serve", os.Args[2])
+			server.Stdout, server.Stderr = os.Stdout, os.Stderr
+			if err := server.Start(); err != nil {
+				panic(err)
+			}
+			fmt.Println("started")
+			os.Exit(0)
+		case "serve":
+			time.Sleep(3500 * time.Millisecond)
+			for i := 0; i < 3; i++ {
+				if _, err := fmt.Println("a request"); err != nil {
+					os.Exit(1)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if err := os.WriteFile(os.Args[2], []byte("still there"), 0o644); err != nil {
+				panic(err)
+			}
+			os.Exit(0)
+		}
+	}
 	if os.Getenv("TOK_TEST_MAIN") == "1" {
 		main()
 	}
 	os.Exit(m.Run())
 }
 
+// command returns a command that runs this binary as tok, with its data in dataDir.
+func command(dataDir string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "TOK_TEST_MAIN=1", "TOK_HOME="+dataDir)
+	return cmd
+}
+
 // runTok runs tok with its own data folder and returns what it printed and the folder.
 func runTok(t *testing.T, args ...string) (out, dataDir string) {
 	t.Helper()
 	dataDir = t.TempDir()
-	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = append(os.Environ(), "TOK_TEST_MAIN=1", "TOK_HOME="+dataDir)
-	b, err := cmd.CombinedOutput()
+	b, err := command(dataDir, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("tok %v: %v\n%s", args, err, b)
 	}
@@ -67,11 +105,10 @@ func TestOnlyTheProgramNameIsRecorded(t *testing.T) {
 
 // A whole command in quotes may hold a password, so not even its first word is recorded.
 func TestACommandInQuotesIsNotRecorded(t *testing.T) {
-	const command = "tok-no-such-cmd -psecret"
-	for _, args := range [][]string{{command}, {"summary", command}, {"proxy", command}, {"err", command}} {
+	const quoted = "tok-no-such-cmd -psecret"
+	for _, args := range [][]string{{quoted}, {"summary", quoted}, {"proxy", quoted}, {"err", quoted}} {
 		dataDir := t.TempDir()
-		cmd := exec.Command(os.Args[0], args...)
-		cmd.Env = append(os.Environ(), "TOK_TEST_MAIN=1", "TOK_HOME="+dataDir)
+		cmd := command(dataDir, args...)
 		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 127 {
 			t.Errorf("tok %q: %v", args, err)
 		}
@@ -87,9 +124,114 @@ func TestACommandInQuotesIsNotRecorded(t *testing.T) {
 	}
 }
 
+// An excluded command and one after tok proxy get tok's own stdin, stdout, and stderr.
+func TestCommandsThatRunUntouched(t *testing.T) {
+	program, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = `{"tool_name":"Bash","tool_input":{"command":"git status"}}`
+	run := func(dataDir string, args ...string) (string, string, int) {
+		cmd := command(dataDir, args...)
+		var out, errOut strings.Builder
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(payload), &out, &errOut
+		if err := cmd.Run(); cmd.ProcessState == nil {
+			t.Fatal(err)
+		}
+		return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+	}
+	config := fmt.Sprintf(`{"excludeCommands": [%q]}`, registry.ProgramName(program))
+	for _, args := range [][]string{{"hook", "cursor"}, {"rewrite", "git status"}, {"--head", "0"}} {
+		want, wantErr, wantCode := run(t.TempDir(), args...)
+
+		dataDir := t.TempDir()
+		out, errOut, code := run(dataDir, append([]string{"proxy", program}, args...)...)
+		if out != want || errOut != wantErr || code != wantCode {
+			t.Errorf("tok proxy ... %v: exit %d, want %d\n%s%s", args, code, wantCode, out, errOut)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dataDir, "commands.ndjson")); !strings.Contains(string(b), `"input_bytes":0,"out_bytes":0`) {
+			t.Errorf("tok proxy recorded %s", b)
+		}
+
+		dataDir = t.TempDir()
+		if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, errOut, code = run(dataDir, append([]string{program}, args...)...)
+		if out != want || errOut != wantErr || code != wantCode {
+			t.Errorf("excluded %v: exit %d, want %d\n%s%s", args, code, wantCode, out, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, "commands.ndjson")); err == nil {
+			t.Errorf("an excluded command was recorded")
+		}
+	}
+	if out, errOut, code := run(t.TempDir(), "proxy", "tok-no-such-cmd"); out != "" || !strings.HasSuffix(errOut, "\n") || code != 127 {
+		t.Errorf("a missing program: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+func TestExitZero(t *testing.T) {
+	program, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]int{"rewrite nothing": 1, "--exit-zero rewrite nothing": 0, "--head 0": 2, "--exit-zero --head 0": 2, "version": 0} {
+		flag, rest, given := strings.Cut(args, "--exit-zero ")
+		if !given {
+			flag, rest = "", args
+		} else {
+			flag = "--exit-zero"
+		}
+		cmd := command(t.TempDir(), append(strings.Fields(flag+" "+program), strings.Fields(rest)...)...)
+		if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+			t.Errorf("tok %s: %v, want %d", args, err, want)
+		}
+	}
+}
+
+// Output that is too long for tok to hold comes through whole, and counts as nothing saved.
+func TestVeryLongOutput(t *testing.T) {
+	program, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	cmd := command(dataDir, program, "print-long")
+	out, _ := cmd.Output()
+	if len(out) != 9<<20 || cmd.ProcessState.ExitCode() != 3 {
+		t.Errorf("%d bytes, exit %d", len(out), cmd.ProcessState.ExitCode())
+	}
+	if b, _ := os.ReadFile(filepath.Join(dataDir, "commands.ndjson")); !strings.Contains(string(b), `"input_bytes":9437184,"out_bytes":9437184,"saved_bytes":0`) {
+		t.Errorf("recorded %s", b)
+	}
+}
+
+// A server that a command starts keeps running after tok has exited.
+func TestProgramsLeftInTheBackground(t *testing.T) {
+	program, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	alive := filepath.Join(dir, "alive")
+	start := time.Now()
+	out, err := command(dir, program, "start-server", alive).CombinedOutput()
+	if err != nil || string(out) != "started\n" || time.Since(start) > 10*time.Second {
+		t.Fatalf("%v after %v:\n%s", err, time.Since(start), out)
+	}
+	for time.Since(start) < 20*time.Second {
+		if b, _ := os.ReadFile(alive); string(b) == "still there" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "error.log"))
+	t.Errorf("the server is gone\n%s", b)
+}
+
 func TestParseGlobalFlags(t *testing.T) {
-	f, rest := parseGlobalFlags([]string{"-u", "--no-cache", "git", "status"})
-	if !f.ultra || !f.noCache {
+	f, rest := parseGlobalFlags([]string{"-u", "--no-cache", "--exit-zero", "git", "status"})
+	if !f.ultra || !f.noCache || !f.exitZero {
 		t.Errorf("flags = %+v", f)
 	}
 	if strings.Join(rest, " ") != "git status" {
@@ -285,6 +427,32 @@ func TestBadOptions(t *testing.T) {
 	}
 	if out, code := tok("usage", "log", "--model", "m", "--input", "5", "--output=7", "--cost", "0.25"); code != 0 || out != "Logged: m | 5 in + 7 out | $0.25" {
 		t.Errorf("usage log: exit %d: %s", code, out)
+	}
+}
+
+func TestDataFilesThatCantBeUsed(t *testing.T) {
+	home(t)
+	dir := store.Open().Dir
+	for _, name := range []string{"commands.ndjson", "ai_usage.ndjson"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range []string{"gain", "stats --daily", "econ", "session", "usage models", "version", "gain --format json"} {
+		if out, code := tok(strings.Fields(args)...); code != 1 || !strings.Contains(out, "Can't read the data files: ") {
+			t.Errorf("tok %s: exit %d\n%s", args, code, out)
+		}
+	}
+	if out, code := tok("usage", "log", "--model", "m", "--input", "5"); code != 1 || !strings.Contains(out, "Nothing was logged: ") {
+		t.Errorf("usage log: exit %d\n%s", code, out)
+	}
+}
+
+func TestHelpCommand(t *testing.T) {
+	for _, arg := range []string{"help", "--help", "-h"} {
+		if out, _ := runTok(t, arg); out != helpText() {
+			t.Errorf("tok %s:\n%s", arg, out)
+		}
 	}
 }
 

@@ -253,8 +253,8 @@ func readCcusage(report []byte) (rows []store.AIUsageRecord, err error) {
 	return rows, nil
 }
 
-func RunUsageLog(s *store.Store, args ManualLogArgs) string {
-	s.AppendAIUsage(store.AIUsageRecord{
+func RunUsageLog(s *store.Store, args ManualLogArgs) (string, int) {
+	err := s.AppendAIUsage(store.AIUsageRecord{
 		Timestamp:        util.NowIso(),
 		SessionID:        uuidV4(),
 		Model:            args.Model,
@@ -265,8 +265,11 @@ func RunUsageLog(s *store.Store, args ManualLogArgs) string {
 		CacheReadTokens:  args.CacheRead,
 		CostUSD:          args.Cost,
 	})
+	if err != nil {
+		return "Nothing was logged: " + err.Error(), 1
+	}
 	return fmt.Sprintf("Logged: %s | %s in + %s out | %s",
-		args.Model, util.FormatNumber(args.Input), util.FormatNumber(args.Output), util.Dollar(args.Cost))
+		args.Model, util.FormatNumber(args.Input), util.FormatNumber(args.Output), util.Dollar(args.Cost)), 0
 }
 
 func RunUsageModels(s *store.Store) string {

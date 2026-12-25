@@ -4,6 +4,7 @@
 package run
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,62 +62,185 @@ var Interrupted bool
 // TailLines, when above zero, keeps only the last that many lines of stdout, like `| tail -N`.
 var HeadLines, TailLines int
 
-// Run executes the command and captures stdout/stderr/exit code.
-func Run(cmd string, args []string) Result {
+// resolve returns the program that stands for cmd and its arguments, or a result that says why tok
+// can't run it.
+func resolve(cmd string, args []string) (string, []string, *Result) {
 	if p, ok := launchers[cmd]; ok {
 		cmd, args = p[0], append(append([]string(nil), p[1:]...), args...)
 	}
 	if !found(cmd) {
-		return notFound(cmd)
+		r := notFound(cmd)
+		return "", nil, &r
 	}
 	if why := refusal(cmd, args); why != "" {
-		return Result{Stderr: "tok: " + why, ExitCode: 126}
+		return "", nil, &Result{Stderr: "tok: " + why, ExitCode: 126}
 	}
-	start := time.Now()
-	c := buildCmd(cmd, args)
+	return cmd, args, nil
+}
+
+// Run executes the command and captures stdout/stderr/exit code.
+func Run(cmd string, args []string) Result {
+	cmd, args, problem := resolve(cmd, args)
+	if problem != nil {
+		return *problem
+	}
+	begin := time.Now()
 	// What is piped into tok is for the command. From a terminal it gets nothing, since tok
 	// shows a question that it asks only after it exits.
-	if in, err := os.Stdin.Stat(); err == nil && (in.Mode().IsRegular() || in.Mode()&fs.ModeNamedPipe != 0) {
-		c.Stdin = os.Stdin
+	var in *os.File
+	if info, err := os.Stdin.Stat(); err == nil && (info.Mode().IsRegular() || info.Mode()&fs.ModeNamedPipe != 0) {
+		in = os.Stdin
 	}
-	var stdout, stderr strings.Builder
-	c.Stdout = &stdout
-	var head *lineLimit
-	if HeadLines > 0 {
-		head = &lineLimit{w: &stdout, max: HeadLines, stop: func() { _ = c.Process.Kill() }}
-		c.Stdout = head
+	outPipe, err := newPipe()
+	if err != nil {
+		return notStarted(err)
 	}
-	if !DropStderr {
-		c.Stderr = &stderr
+	errPipe, err := newPipe()
+	if err != nil {
+		return notStarted(err)
 	}
-	// A background process the command left running can hold its output open long after it
-	// exits; stop waiting for that output shortly after the command itself is done.
-	c.WaitDelay = 2 * time.Second
-	err := runInterruptible(c)
-	execMs := int(time.Since(start).Milliseconds())
+	errOut := errPipe.w
+	if DropStderr {
+		errOut = nil
+	}
+	sigs := stopSignals()
+	defer signal.Stop(sigs)
+	c, err := start(cmd, args, in, outPipe.w, errOut)
+	outPipe.w.Close()
+	errPipe.w.Close()
+	if err != nil {
+		return notStarted(err)
+	}
 
-	stopped := head != nil && head.reached
-	exitCode := 0
-	if err != nil && !stopped {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			exitCode = exitStatus(ee.ProcessState)
-		} else if errors.Is(err, exec.ErrWaitDelay) && c.ProcessState != nil {
-			exitCode = exitStatus(c.ProcessState)
-		} else {
-			// The program could not be started.
-			util.AppendErrorLog("runner.spawn", err)
-			exitCode = 1
-			if stderr.Len() == 0 {
-				stderr.WriteString(err.Error())
-			}
+	all := &output{}
+	head := &lineLimit{w: stream{all, &all.out, os.Stdout}, max: HeadLines, stop: func() { _ = c.Process.Kill() }}
+	go outPipe.passTo(head)
+	go errPipe.passTo(stream{all, &all.err, os.Stderr})
+
+	// When tok is told to stop, it keeps waiting for the command, so the output so far is not
+	// lost. The command normally gets the same signal from the terminal or from `timeout`. If it
+	// is still running half a second later, the signal is passed on, and a second signal kills it.
+	exitCode := wait(c, sigs, func(s os.Signal) {
+		if Interrupted {
+			_ = c.Process.Kill()
+			return
+		}
+		Interrupted = true
+		time.AfterFunc(500*time.Millisecond, func() { _ = c.Process.Signal(s) })
+	})
+	open := stillOpen(outPipe, errPipe)
+	stdout, stderr := all.take()
+	stopped := head.reached.Load()
+	if stopped {
+		exitCode = 0
+	} else {
+		for _, p := range open {
+			keepReading(p)
 		}
 	}
-	out := stdout.String()
 	if TailLines > 0 {
-		out = lastLines(out, TailLines)
+		stdout = lastLines(stdout, TailLines)
 	}
-	return Result{Stdout: out, Stderr: stderr.String(), ExitCode: exitCode, ExecMs: execMs, Stopped: stopped}
+	return Result{Stdout: stdout, Stderr: stderr, ExitCode: exitCode, ExecMs: int(time.Since(begin).Milliseconds()), Stopped: stopped}
+}
+
+// Attached runs the command with the stdin, stdout, and stderr of tok itself, so it works as it
+// does without tok. The result has no output, except for the reason why the command didn't start.
+func Attached(cmd string, args []string) Result {
+	cmd, args, problem := resolve(cmd, args)
+	if problem != nil {
+		return *problem
+	}
+	begin := time.Now()
+	errOut := os.Stderr
+	if DropStderr {
+		errOut = nil
+	}
+	sigs := stopSignals()
+	defer signal.Stop(sigs)
+	c, err := start(cmd, args, os.Stdin, os.Stdout, errOut)
+	if err != nil {
+		return notStarted(err)
+	}
+	exitCode := wait(c, sigs, func(s os.Signal) {
+		if s != os.Interrupt { // a terminal sends Ctrl+C to the command as well
+			_ = c.Process.Signal(s)
+		}
+	})
+	return Result{ExitCode: exitCode, ExecMs: int(time.Since(begin).Milliseconds())}
+}
+
+// start starts the command with these files as its standard streams. Without a file, a stream is
+// empty.
+func start(cmd string, args []string, in, out, errOut *os.File) (*exec.Cmd, error) {
+	with := func(c *exec.Cmd) *exec.Cmd {
+		if in != nil {
+			c.Stdin = in
+		}
+		if out != nil {
+			c.Stdout = out
+		}
+		if errOut != nil {
+			c.Stderr = errOut
+		}
+		return c
+	}
+	c := with(buildCmd(cmd, args))
+	err := c.Start()
+	if errors.Is(err, syscall.ENOEXEC) && isText(c.Path) { // a script without a #! line, which a shell runs itself
+		c = with(exec.Command("/bin/sh", append([]string{c.Path}, args...)...))
+		err = c.Start()
+	}
+	return c, err
+}
+
+// isText reports whether a file starts like a script. A program for another kind of computer has
+// zero bytes there.
+func isText(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	start := make([]byte, 80)
+	n, _ := io.ReadFull(f, start)
+	return !bytes.Contains(start[:n], []byte{0})
+}
+
+// stopSignals returns a channel for the signals that ask tok to stop. One that tok was started to
+// ignore, as with nohup, stays ignored.
+func stopSignals() chan os.Signal {
+	sigs := make(chan os.Signal, 2)
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(s) {
+			signal.Notify(sigs, s)
+		}
+	}
+	return sigs
+}
+
+// wait waits for the command to end and returns its exit code. It calls told for each signal.
+func wait(c *exec.Cmd, sigs <-chan os.Signal, told func(os.Signal)) int {
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	for {
+		select {
+		case err := <-done:
+			if c.ProcessState == nil {
+				util.AppendErrorLog("run.wait", err)
+				return 1
+			}
+			return exitStatus(c.ProcessState)
+		case s := <-sigs:
+			told(s)
+		}
+	}
+}
+
+// notStarted is the result of a command that the system refused to start.
+func notStarted(err error) Result {
+	util.AppendErrorLog("run.start", err)
+	return Result{Stderr: "tok: " + err.Error(), ExitCode: 126}
 }
 
 // plainName matches the name of a program, and not a path or a whole command in quotes.
@@ -151,17 +276,20 @@ func missing(program string) bool {
 }
 
 // lineLimit passes writes through until max lines have gone by, then calls stop once and
-// drops everything after. It runs on the goroutine that copies the command's stdout.
+// drops everything after. With a max of 0 there is no limit.
 type lineLimit struct {
 	w       io.Writer
 	max     int
 	lines   int
-	reached bool
+	reached atomic.Bool
 	stop    func()
 }
 
 func (l *lineLimit) Write(p []byte) (int, error) {
-	if l.reached {
+	switch {
+	case l.max == 0:
+		return l.w.Write(p)
+	case l.reached.Load():
 		return len(p), nil
 	}
 	for i, b := range p {
@@ -170,13 +298,12 @@ func (l *lineLimit) Write(p []byte) (int, error) {
 		}
 		if l.lines++; l.lines == l.max {
 			_, _ = l.w.Write(p[:i+1])
-			l.reached = true
+			l.reached.Store(true)
 			l.stop()
 			return len(p), nil
 		}
 	}
-	_, _ = l.w.Write(p)
-	return len(p), nil
+	return l.w.Write(p)
 }
 
 // lastLines returns the last n lines of s. A final newline ends the last line rather than
@@ -195,38 +322,6 @@ func lastLines(s string, n int) string {
 		}
 	}
 	return s[i:]
-}
-
-// runInterruptible runs c, and when tok is told to stop it keeps waiting for the command so
-// the output so far is not lost. The command normally gets the same signal from the terminal
-// or from `timeout`; if it is still running half a second later the signal is passed on, and
-// a second signal kills it.
-func runInterruptible(c *exec.Cmd) error {
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigs)
-	if err := c.Start(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
-	var forward <-chan time.Time
-	var got os.Signal
-	for {
-		select {
-		case err := <-done:
-			return err
-		case s := <-sigs:
-			if got != nil {
-				_ = c.Process.Kill()
-				continue
-			}
-			Interrupted, got = true, s
-			forward = time.After(500 * time.Millisecond)
-		case <-forward:
-			_ = c.Process.Signal(got)
-		}
-	}
 }
 
 func teeDir() string { return filepath.Join(util.DataDir(), "tee") }

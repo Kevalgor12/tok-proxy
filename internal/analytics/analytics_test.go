@@ -88,7 +88,7 @@ func TestReports(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		s.AppendCommand(store.CommandRow{Timestamp: now, CmdType: "tail", InputBytes: 5000, OutBytes: 4990})
 	}
-	has(t, "discover", RunDiscover(s, cfg, DiscoverArgs{}), "No Claude Code transcripts", "barely compressed", "tail")
+	has(t, "discover", RunDiscover(s, cfg, DiscoverArgs{}), "No Claude Code transcripts", "barely shortened", "tail")
 }
 
 // Late in the evening in New York it is already the next day in UTC.
@@ -210,7 +210,7 @@ func TestScanTranscripts(t *testing.T) {
 		}
 	}
 
-	scan := scanTranscripts(root, time.Now().Add(-time.Hour))
+	scan := scanTranscripts(root, time.Now().Add(-time.Hour), nil)
 	if scan.files < 1 || scan.files > 2 {
 		t.Errorf("transcripts with Bash calls = %d", scan.files)
 	}
@@ -232,7 +232,7 @@ func TestScanTranscripts(t *testing.T) {
 	if len(scan.missed) != len(want) {
 		t.Errorf("unexpected buckets (Read calls and old lines must be skipped): %v", scan.missed)
 	}
-	if later := scanTranscripts(root, time.Now().Add(time.Hour)); later.files != 0 {
+	if later := scanTranscripts(root, time.Now().Add(time.Hour), nil); later.files != 0 {
 		t.Errorf("transcripts from before the period were read: %+v", later)
 	}
 }

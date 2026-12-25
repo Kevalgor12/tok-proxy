@@ -64,6 +64,14 @@ func CacheKey(cmdType string, args []string, cwd, session string) string {
 // file, so the model may never have seen all of a longer one.
 const maxShown = 16000
 
+// shownLimit is maxShown, or less for a user who lets Claude Code show less.
+func shownLimit() int {
+	if n, err := strconv.Atoi(os.Getenv("BASH_MAX_OUTPUT_LENGTH")); err == nil && n > 0 {
+		return min(n, maxShown)
+	}
+	return maxShown
+}
+
 // Direct reports whether what tok prints goes straight to Claude Code, which collects stdout and
 // stderr in one file. Behind a pipe or a redirect another program gets the output, and a marker
 // would tell it nothing.
@@ -84,7 +92,7 @@ func Consult(s *store.Store, cfg config.Config, cmdType string, args []string, c
 	miss := Decision{Output: filtered}
 	filteredBytes := len(filtered)
 	session := Session()
-	if session == "" || !IsCacheable(cmdType, cfg) || exitCode != 0 || filteredBytes > min(cfg.Cache.MaxOutputBytes, maxShown) {
+	if session == "" || !IsCacheable(cmdType, cfg) || exitCode != 0 || filteredBytes > min(cfg.Cache.MaxOutputBytes, shownLimit()) {
 		return miss
 	}
 

@@ -1,5 +1,5 @@
-// Package handlers holds the per-command output compressors. Each handler runs the real
-// command, shortens what it printed, and returns a Result the CLI records and prints.
+// Package handlers holds a handler for each kind of command. It runs the real command,
+// shortens what it printed, and returns a Result the CLI records and prints.
 //
 // They all follow one rule: a handler leaves out only lines it knows to be noise, such as
 // progress and passing tests. Everything else stays, in its order, and where a long output is
@@ -24,16 +24,20 @@ type Result struct {
 	CmdType  string
 	ExecMs   int
 	// Stderr, when set, is the command's stderr, kept out of Raw and Filtered and printed as
-	// is on tok's own stderr. It is used when a pipe after tok cuts tok's output by lines:
-	// without tok the command's stderr would not pass through that pipe either.
+	// is on tok's own stderr. It is used when a pipe after tok cuts tok's output by lines, as
+	// without tok the command's stderr would not pass through that pipe either, and for the
+	// error of a command that tok could not start on its own streams.
 	Stderr string
 	// Private marks a result that leaves out part of Raw on purpose, like the values of
 	// environment variables, so Raw must not be shown or saved in its place.
 	Private bool
 }
 
-// execute is run.Run. It is a variable for tests.
-var execute = run.Run
+// These are variables for tests.
+var (
+	execute  = run.Run
+	attached = run.Attached
+)
 
 // combined joins stdout and stderr the way the handlers treat their "raw" input.
 func combined(r run.Result) string {
@@ -157,11 +161,10 @@ func HandleErr(program string, args []string) Result {
 	return finalize(filtered, r, combined(r), "err:"+registry.SafeName(program))
 }
 
-// HandleProxy runs a program and shows its output as it is.
+// HandleProxy runs a program on the streams of tok itself, so there is nothing to show after it.
 func HandleProxy(program string, args []string) Result {
-	r := execute(program, args)
-	raw := combined(r)
-	return Result{Filtered: raw, Exit: r.ExitCode, Raw: raw, CmdType: "proxy:" + registry.SafeName(program), ExecMs: r.ExecMs}
+	r := attached(program, args)
+	return Result{Exit: r.ExitCode, Stderr: r.Stderr, CmdType: "proxy:" + registry.SafeName(program), ExecMs: r.ExecMs}
 }
 
 // HandleSummary shows about 30 lines of what a program prints, with repeated lines counted.

@@ -160,8 +160,8 @@ func TestLineLimit(t *testing.T) {
 			t.Fatalf("Write(%q) = %d, %v", chunk, n, err)
 		}
 	}
-	if out.String() != "a\nb\nc\n" || !l.reached || stops != 1 {
-		t.Errorf("out = %q, reached = %v, stops = %d", out.String(), l.reached, stops)
+	if out.String() != "a\nb\nc\n" || !l.reached.Load() || stops != 1 {
+		t.Errorf("out = %q, reached = %v, stops = %d", out.String(), l.reached.Load(), stops)
 	}
 }
 
@@ -197,6 +197,13 @@ func TestHelperWriter(t *testing.T) {
 	if os.Getenv("TOK_TEST_WRITER") == "short" {
 		fmt.Print("line 1\nline 2\n")
 		os.Exit(0)
+	}
+	if os.Getenv("TOK_TEST_WRITER") == "long" {
+		for i := 1; i <= 500; i++ {
+			fmt.Printf("line %d\n", i)
+		}
+		fmt.Fprintln(os.Stderr, "a warning")
+		os.Exit(3)
 	}
 	for i := 1; time.Now().Before(limit); i++ {
 		fmt.Printf("line %d\n", i)
@@ -236,6 +243,83 @@ func TestRunTailLines(t *testing.T) {
 	TailLines = 1
 	defer func() { TailLines = 0 }()
 	if r := runWriter(t, "short"); r.Stdout != "line 2\n" || r.Stopped {
+		t.Errorf("result = %+v", r)
+	}
+}
+
+// capturedOutput lets do run with a file as tok's stdout and stderr, and returns what is in it.
+func capturedOutput(t *testing.T, do func()) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out, errOut := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = f, f
+	do()
+	os.Stdout, os.Stderr = out, errOut
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Output that is too long to hold in memory is passed on as it comes, all of it.
+func TestRunPassesLongOutputOn(t *testing.T) {
+	defer func(n int) { maxHeld, Streamed = n, 0 }(maxHeld)
+	maxHeld = 1000
+	var r Result
+	got := capturedOutput(t, func() { r = runWriter(t, "long") })
+	if r.ExitCode != 3 || r.Stdout+r.Stderr != "" {
+		t.Errorf("result = %+v", r)
+	}
+	if !strings.HasPrefix(got, "line 1\nline 2\n") || strings.Count(got, "line ") != 500 || !strings.Contains(got, "line 500\n") ||
+		!strings.Contains(got, "a warning\n") || Streamed != len(got) {
+		t.Errorf("passed on %d bytes, counted %d:\n%.80s", len(got), Streamed, got)
+	}
+
+	Streamed, maxHeld = 0, 1<<20
+	if r := runWriter(t, "long"); Streamed != 0 || strings.Count(r.Stdout, "\n") != 500 || r.Stderr != "a warning\n" {
+		t.Errorf("below the limit: passed on %d bytes, held %d and %q", Streamed, len(r.Stdout), r.Stderr)
+	}
+}
+
+func TestAttached(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	t.Setenv("TOK_TEST_WRITER", "long")
+	var r Result
+	got := capturedOutput(t, func() { r = Attached(os.Args[0], []string{"-test.run=^TestHelperWriter$"}) })
+	if r.ExitCode != 3 || r.Stdout+r.Stderr != "" || !strings.HasSuffix(got, "line 500\na warning\n") {
+		t.Errorf("result %+v, printed\n%.80s", r, got)
+	}
+	if r := Attached("tok-nonexistent-cmd-xyz", nil); r.ExitCode != 127 || !strings.Contains(r.Stderr, "command not found") {
+		t.Errorf("missing program: %+v", r)
+	}
+}
+
+// A shell also looks in folders on the PATH that are relative to the current one.
+func TestRunFindsProgramsInRelativeFolders(t *testing.T) {
+	t.Setenv("TOK_HOME", t.TempDir())
+	dir := t.TempDir()
+	name, text := "tok-test-tool", "#!/bin/sh\necho found\n"
+	if runtime.GOOS == "windows" {
+		name, text = name+".cmd", "@echo found\r\n"
+	}
+	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "bin"+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if r := Run("tok-test-tool", nil); strings.TrimSpace(r.Stdout) != "found" || r.ExitCode != 0 {
 		t.Errorf("result = %+v", r)
 	}
 }

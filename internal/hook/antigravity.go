@@ -3,6 +3,7 @@ package hook
 import (
 	"encoding/json"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
 )
 
@@ -39,7 +40,7 @@ func BuildAntigravityHookOutput(payload string) string {
 		return noop
 	}
 	cmd := obj.ToolCall.Args.CommandLine
-	rewritten, ok := rewrite(cmd, registry.Options{}, true)
+	rewritten, ok := rewrite(cmd, registry.Options{Excluded: config.Excluded()}, true)
 	if !ok {
 		return noop
 	}

@@ -28,6 +28,23 @@ func TestCommandsRoundTrip(t *testing.T) {
 	}
 }
 
+// A row stays a line of its own after one that a full disk cut short.
+func TestRowAfterHalfALine(t *testing.T) {
+	s := newStore(t.TempDir())
+	s.AppendCommand(CommandRow{CmdType: "ls"})
+	f, err := os.OpenFile(s.commandsFile, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"cmd_type":"gi`)
+	f.Close()
+	s.AppendCommand(CommandRow{CmdType: "grep"})
+	s.AppendCommand(CommandRow{CmdType: "find"})
+	if rows := s.ReadCommands(); len(rows) != 3 || rows[1].CmdType != "grep" || rows[2].CmdType != "find" {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
 func TestReplaceAIUsage(t *testing.T) {
 	s := newStore(t.TempDir())
 	row := func(source, session, ts string, tokens int) AIUsageRecord {

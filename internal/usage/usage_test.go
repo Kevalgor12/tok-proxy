@@ -203,8 +203,8 @@ func TestReadCcusage(t *testing.T) {
 
 func TestUsageLog(t *testing.T) {
 	s, _ := logs(t, nil)
-	if msg := RunUsageLog(s, ManualLogArgs{Model: "claude-sonnet-5-6", Input: 1000, Output: 5, Cost: 0.5}); msg != "Logged: claude-sonnet-5-6 | 1,000 in + 5 out | $0.50" {
-		t.Errorf("log = %q", msg)
+	if msg, code := RunUsageLog(s, ManualLogArgs{Model: "claude-sonnet-5-6", Input: 1000, Output: 5, Cost: 0.5}); code != 0 || msg != "Logged: claude-sonnet-5-6 | 1,000 in + 5 out | $0.50" {
+		t.Errorf("log = %q, exit %d", msg, code)
 	}
 	if r := s.ReadAIUsage(); len(r) != 1 || r[0].Source != store.FromUser || r[0].CostUSD != 0.5 || len(r[0].SessionID) != 36 {
 		t.Errorf("records = %+v", r)

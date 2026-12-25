@@ -61,12 +61,14 @@ func ReadFileIfExists(p string) (string, bool) {
 }
 
 // ReplaceFile gives a file new content in one step, so that a crash or a full disk can't
-// leave half of it. It follows a link to the file behind it, and refuses a read-only file. A
-// new file is for the user alone.
+// leave half of it. It follows a link to the file behind it, and refuses a read-only file and a
+// link that leads nowhere. A new file is for the user alone.
 func ReplaceFile(p string, content []byte) error {
 	EnsureDir(filepath.Dir(p))
 	if target, err := filepath.EvalSymlinks(p); err == nil {
 		p = target
+	} else if info, e := os.Lstat(p); e == nil && info.Mode()&os.ModeSymlink != 0 {
+		return err
 	}
 	mode := os.FileMode(0o600)
 	if info, err := os.Stat(p); err == nil {

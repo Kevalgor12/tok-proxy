@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Kevalgor12/tok-proxy/internal/config"
 	"github.com/Kevalgor12/tok-proxy/internal/registry"
 	"github.com/Kevalgor12/tok-proxy/internal/run"
 	"github.com/Kevalgor12/tok-proxy/internal/util"
@@ -95,16 +96,16 @@ func DebugLogAgent(agent, payload string, acted bool) {
 // BuildClaudeHookOutput returns the JSON to print for a PreToolUse payload, and whether
 // there is anything to print (false = pass the command through untouched).
 func BuildClaudeHookOutput(payload string) (string, bool) {
-	return claudeHookOutput(payload, loadRules)
+	return claudeHookOutput(payload, config.Excluded(), loadRules)
 }
 
-// SelfTestClaudeHookOutput is BuildClaudeHookOutput without the user's permission rules, so
-// a self-test checks tok's own rewriting whatever rules the user has.
+// SelfTestClaudeHookOutput is BuildClaudeHookOutput without the user's excluded tools and
+// permission rules, so a self-test checks tok's own rewriting whatever these are.
 func SelfTestClaudeHookOutput(payload string) (string, bool) {
-	return claudeHookOutput(payload, func(string) (permissionRules, error) { return permissionRules{}, nil })
+	return claudeHookOutput(payload, nil, func(string) (permissionRules, error) { return permissionRules{}, nil })
 }
 
-func claudeHookOutput(payload string, load func(root string) (permissionRules, error)) (string, bool) {
+func claudeHookOutput(payload string, excluded []string, load func(root string) (permissionRules, error)) (string, bool) {
 	var obj struct {
 		ToolName  string         `json:"tool_name"`
 		ToolInput map[string]any `json:"tool_input"`
@@ -134,7 +135,7 @@ func claudeHookOutput(payload string, load func(root string) (permissionRules, e
 	// A subagent starts with a fresh context and has not seen what earlier commands printed,
 	// so its commands skip the output cache.
 	cursor := obj.ToolName == "Shell"
-	rewritten, ok := rewrite(command, registry.Options{Markers: true, NoCache: obj.AgentID != ""}, cursor)
+	rewritten, ok := rewrite(command, registry.Options{Markers: true, NoCache: obj.AgentID != "", ExitZero: !cursor, Excluded: excluded}, cursor)
 	if !ok {
 		return "", false
 	}

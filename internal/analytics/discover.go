@@ -30,7 +30,7 @@ func RunDiscover(s *store.Store, cfg config.Config, args DiscoverArgs) string {
 	if days <= 0 {
 		days = 7
 	}
-	scan := scanTranscripts(cfg.ClaudeCodeDataDir, util.FirstDay(days))
+	scan := scanTranscripts(cfg.ClaudeCodeDataDir, util.FirstDay(days), cfg.ExcludeCommands)
 
 	lines := []string{
 		fmt.Sprintf("tok discover - Bash commands in Claude Code transcripts (last %d %s)", days, plural(days, "day", "days")),
@@ -41,8 +41,8 @@ func RunDiscover(s *store.Store, cfg config.Config, args DiscoverArgs) string {
 	} else {
 		lines = append(lines, discoverTranscriptReport(scan)...)
 	}
-	if low := barelyCompressed(s, days); len(low) > 0 {
-		lines = append(lines, "", "Run through tok but barely compressed (tok's own log):")
+	if low := barelyShortened(s, days); len(low) > 0 {
+		lines = append(lines, "", "Run through tok but barely shortened (tok's own log):")
 		lines = append(lines, low...)
 	}
 	return strings.Join(lines, "\n")
@@ -99,6 +99,7 @@ func discoverTranscriptReport(scan transcriptScan) []string {
 var verdictText = map[string]string{
 	"shell":      "pipe or shell syntax",
 	"left-alone": "server or watcher",
+	"excluded":   "excluded in the config",
 	"no-rule":    "no tok rule",
 	"background": "runs in the background",
 }
@@ -112,12 +113,13 @@ type transcriptScan struct {
 	handled bucket
 	missed  map[string]*bucket // "command type\x00verdict" -> totals
 	seen    map[string]bool    // IDs of the Bash calls, which a forked session has as well
+	without []string           // the tools that run without tok
 }
 
 // scanTranscripts goes through the transcripts changed since the cutoff and totals the output
 // of every Bash command run since then.
-func scanTranscripts(root string, since time.Time) transcriptScan {
-	scan := transcriptScan{missed: map[string]*bucket{}, seen: map[string]bool{}}
+func scanTranscripts(root string, since time.Time, without []string) transcriptScan {
+	scan := transcriptScan{missed: map[string]*bucket{}, seen: map[string]bool{}, without: without}
 	for _, file := range transcript.Files(root, since) {
 		if scan.read(file, util.IsoAt(since)) {
 			scan.files++
@@ -195,7 +197,7 @@ func (scan *transcriptScan) read(file, cutoff string) (found bool) {
 		for _, it := range items {
 			switch {
 			case it.Type == "tool_use" && it.Name == "Bash" && it.Input.Command != "" && !scan.seen[it.ID]:
-				verdict, program := registry.Explain(it.Input.Command)
+				verdict, program := registry.Explain(it.Input.Command, scan.without)
 				if it.Input.Background && verdict == "rewritten" {
 					verdict = "background" // the hook leaves it alone
 				}
@@ -285,8 +287,8 @@ func commandType(cmd, program string) string {
 	return program
 }
 
-// barelyCompressed lists command types tok ran in the window that it hardly shrank.
-func barelyCompressed(s *store.Store, days int) []string {
+// barelyShortened lists command types tok ran in the window whose output it hardly changed.
+func barelyShortened(s *store.Store, days int) []string {
 	type agg struct{ runs, in, out int }
 	grouped := newGroups[agg]()
 	for _, r := range s.ReadCommands() {

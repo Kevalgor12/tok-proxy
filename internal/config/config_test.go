@@ -44,6 +44,26 @@ func TestFirstLoadWritesTheDefaults(t *testing.T) {
 	}
 }
 
+func TestExcluded(t *testing.T) {
+	setup(t, "")
+	if got := Excluded(); !reflect.DeepEqual(got, Defaults().ExcludeCommands) {
+		t.Errorf("without a config file: %q", got)
+	}
+	if _, err := os.Stat(Path()); err == nil {
+		t.Error("it wrote a config file")
+	}
+	for text, want := range map[string][]string{
+		"\xef\xbb\xbf" + `{"cache": {"ttlMinutes": "9"}, "excludeCommands": ["git", "npx"]}`: {"git", "npx"},
+		`{"filters": {}}`:            Defaults().ExcludeCommands,
+		`{"excludeCommands": ["a"],`: Defaults().ExcludeCommands,
+	} {
+		setup(t, text)
+		if got := Excluded(); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("Excluded() with %s = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestLoadMergesTheFile(t *testing.T) {
 	setup(t, "\xef\xbb\xbf"+`{"filters": {"grep": {"maxMatches": 7}}, "excludeCommands": ["make"], "tokenPricePer1k": 0.01, "claudeCodeDataDir": "/logs", "other": 1}`)
 	got, want := Load(), Defaults()
