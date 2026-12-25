@@ -95,6 +95,10 @@ func stillOpen(pipes ...pipe) (open []pipe) {
 		select {
 		case <-p.end:
 		case <-late:
+		}
+		select {
+		case <-p.end: // it may have ended as well when the time is up
+		default:
 			open = append(open, p)
 		}
 	}

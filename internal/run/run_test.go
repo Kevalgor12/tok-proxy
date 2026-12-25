@@ -349,3 +349,12 @@ func TestRunPassesStdinOn(t *testing.T) {
 		t.Errorf("the command printed %q, %q", r.Stdout, r.Stderr)
 	}
 }
+
+// A pipe that has ended is not one that another program still holds, also when the time is up.
+func TestStillOpen(t *testing.T) {
+	held, ended := pipe{end: make(chan struct{})}, pipe{end: make(chan struct{})}
+	close(ended.end)
+	if open := stillOpen(ended, held, ended, ended, ended, ended, ended, ended, ended); len(open) != 1 || open[0].end != held.end {
+		t.Errorf("%d pipes are still open, want 1", len(open))
+	}
+}

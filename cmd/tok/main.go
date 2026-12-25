@@ -182,8 +182,8 @@ func main() {
 			os.Exit(0)
 		}
 		payload := readStdin()
-		// Cursor / Antigravity / Windsurf can't rewrite a command, so these are deny-and-retry
-		// guards: block a recognized command and tell the agent to re-run it as tok.
+		// The hooks for Cursor and Windsurf are the guards of init --enforce: they block a command
+		// that tok handles and tell the agent to run it again through tok.
 		switch agent {
 		case "cursor":
 			out := hook.BuildCursorHookOutput(payload)

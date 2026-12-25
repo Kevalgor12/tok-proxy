@@ -10,7 +10,7 @@ import (
 	"github.com/Kevalgor12/tok-proxy/internal/util"
 )
 
-// The hook reads Claude Code's settings, so tests point it at empty folders.
+// The hook reads the settings of tok and Claude Code, so tests point it at empty folders.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "tok-hook")
 	if err != nil {
@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 	}
 	managedDir = filepath.Join(dir, "managed")
 	systemPolicies = func() ([]settings, error) { return nil, nil }
+	os.Setenv("TOK_HOME", filepath.Join(dir, "tok"))
 	os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	os.Setenv("CLAUDE_PROJECT_DIR", "")
 	util.SelfName = func() string { return "tok" }
