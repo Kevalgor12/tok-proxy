@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/Kevalgor12/tok-proxy/internal/config"
@@ -33,7 +32,7 @@ type check struct {
 func RunDoctor(s *store.Store, cfg config.Config) string {
 	var checks []check
 	checks = append(checks, checkProgram())
-	checks = append(checks, checkBash())
+	checks = append(checks, checkShell())
 	checks = append(checks, checkTokOnPath()...)
 	checks = append(checks, checkData(s))
 	checks = append(checks, checkConfig(cfg))
@@ -83,15 +82,24 @@ func checkProgram() check {
 	return check{"ok", "Program", util.SelfPath() + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")", ""}
 }
 
-var bashVersionRe = regexp.MustCompile(`version\s+([\d.]+)`)
+var shellVersionRe = regexp.MustCompile(`(?:version|zsh)\s+([\d.]+)`)
 
-func checkBash() check {
-	if out, err := exec.Command("bash", "--version").Output(); err == nil {
-		v := "?"
-		if m := bashVersionRe.FindStringSubmatch(string(out)); m != nil {
-			v = m[1]
+// checkShell looks for a shell that Claude Code can run commands in.
+func checkShell() check {
+	shells, missing := []string{"bash", "zsh"}, check{"warn", "Shell", "no bash or zsh found, one of which Claude Code needs", "install bash"}
+	if runtime.GOOS == "windows" {
+		shells, missing = []string{"bash"}, check{"warn", "Shell",
+			"no bash found. The hooks usually run without it, but Claude Code on Windows may want Git Bash.",
+			"install Git for Windows if the hooks don't run after a restart"}
+	}
+	for _, shell := range shells {
+		if out, err := exec.Command(shell, "--version").Output(); err == nil {
+			v := "?"
+			if m := shellVersionRe.FindStringSubmatch(string(out)); m != nil {
+				v = m[1]
+			}
+			return check{"ok", "Shell", shell + " " + v + " available", ""}
 		}
-		return check{"ok", "Bash shell", "bash " + v + " available", ""}
 	}
 	if runtime.GOOS == "windows" {
 		for _, p := range []string{
@@ -101,60 +109,48 @@ func checkBash() check {
 			filepath.Join(home(), "AppData", "Local", "Programs", "Git", "bin", "bash.exe"),
 		} {
 			if util.FileExists(p) {
-				return check{"ok", "Bash shell", "Git Bash at " + p + " (not on this shell's PATH, but Claude Code finds it)", ""}
+				return check{"ok", "Shell", "Git Bash at " + p + " (not on this shell's PATH, but Claude Code finds it)", ""}
 			}
 		}
 	}
-	return check{"warn", "Bash shell",
-		"not found. The hooks usually run without it, but Claude Code on Windows may want Git Bash.",
-		"install Git for Windows if the hooks don't run after a restart"}
+	return missing
 }
 
-var pathExtRe = regexp.MustCompile(`(?i)\.(cmd|exe|ps1|bat)$`)
-
 func checkTokOnPath() []check {
-	var out []byte
-	var err error
-	if runtime.GOOS == "windows" {
-		out, err = exec.Command("where", "tok").Output()
-	} else {
-		out, err = exec.Command("which", "-a", "tok").Output()
+	var found []string
+	var infos []os.FileInfo
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue // it leads somewhere else in every folder
+		}
+		p, err := exec.LookPath(filepath.Join(dir, "tok"))
+		if err != nil {
+			continue
+		}
+		// A folder may be on the PATH twice, and a link may lead to a file found before.
+		info, err := os.Stat(p)
+		if err != nil || slices.ContainsFunc(infos, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+			continue
+		}
+		found, infos = append(found, p), append(infos, info)
 	}
-	if err != nil || strings.TrimSpace(string(out)) == "" {
+	if len(found) == 0 {
+		folder := "tok's folder"
+		if exe, err := os.Executable(); err == nil {
+			folder = filepath.Dir(exe)
+		}
 		if slices.ContainsFunc(install.Statuses(), func(s install.Status) bool { return s.Mode == install.Guided }) {
 			return []check{{"warn", "tok on PATH", "not on PATH, so the tools that follow tok's rule can't find it",
-				"add tok's folder to your PATH and restart those tools"}}
+				"add " + folder + " to your PATH and restart those tools"}}
 		}
 		return []check{{"ok", "tok on PATH",
-			"not on PATH, which is fine for the hooks: they use its full path. Add its folder to PATH to run `tok` yourself.", ""}}
-	}
-	var found []string
-	for _, l := range strings.Split(string(out), "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			found = append(found, l)
-		}
+			"not on PATH, which is fine for the hooks: they use its full path. To run `tok` yourself, add " + folder + ".", ""}}
 	}
 	checks := []check{{"ok", "tok on PATH", found[0], ""}}
-
-	// Collapse the npm/nvm shim trio (tok/tok.cmd/tok.ps1) and symlink duplicates that
-	// resolve to the same real file; only warn on genuinely distinct binaries.
-	distinct := map[string]struct{}{}
-	for _, f := range found {
-		real := f
-		if rp, e := filepath.EvalSymlinks(f); e == nil {
-			real = rp
-		}
-		distinct[strings.ToLower(pathExtRe.ReplaceAllString(real, ""))] = struct{}{}
-	}
-	if len(distinct) > 1 {
-		keys := make([]string, 0, len(distinct))
-		for k := range distinct {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+	if len(found) > 1 {
 		checks = append(checks, check{"warn", "PATH collision",
-			fmt.Sprintf("%d distinct \"tok\" binaries on PATH - the first one wins:\n        %s", len(distinct), strings.Join(keys, "\n        ")),
-			"remove the shadowing binaries so the intended tok is invoked"})
+			fmt.Sprintf("%d different programs named tok on PATH - the first one wins:\n        %s", len(found), strings.Join(found, "\n        ")),
+			"remove the ones you don't need"})
 	}
 	return checks
 }

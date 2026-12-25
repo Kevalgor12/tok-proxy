@@ -3,6 +3,7 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -108,4 +109,65 @@ func TestDoctorChecksTheData(t *testing.T) {
 	write(t, config.Path(), `{"cache": {"ttlMinutes": "9"}}`)
 	has(t, "doctor", RunDoctor(s, config.Load()), "WARN  Hook debug log", "hook-debug to turn it off",
 		"WARN  Config", `"cache.ttlMinutes" has the wrong type (string)`, "3 warnings")
+}
+
+func TestDoctorFindsEveryTokOnPath(t *testing.T) {
+	name := "tok"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	for _, dir := range dirs[:2] {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := filepath.Join(dirs[0], name), filepath.Join(dirs[1], name)
+	if err := os.Link(first, filepath.Join(dirs[2], name)); err != nil {
+		t.Fatal(err)
+	}
+	path := func(dirs ...string) { t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator))) }
+
+	path(dirs[2], "bin", dirs[0], dirs[2], dirs[1])
+	if out := checkTokOnPath(); len(out) != 2 || out[1].level != "warn" || !strings.Contains(out[1].detail, "2 different programs") ||
+		!strings.Contains(out[1].detail, second) || strings.Contains(out[1].detail, first) {
+		t.Errorf("two programs: %+v", out)
+	}
+	path(dirs[0], dirs[2], dirs[0])
+	if out := checkTokOnPath(); len(out) != 1 || out[0].level != "ok" || out[0].detail != first {
+		t.Errorf("one program: %+v", out)
+	}
+}
+
+func TestDoctorWithoutAShell(t *testing.T) {
+	sandbox(t)
+	t.Setenv("PATH", t.TempDir())
+	c := checkShell()
+	if git := strings.Contains(c.detail+c.fix, "Git"); git != (runtime.GOOS == "windows") || runtime.GOOS != "windows" && c.level != "warn" {
+		t.Errorf("without a shell: %+v", c)
+	}
+}
+
+// The hooks find tok by its full path, but a tool that follows tok's rule needs it on the PATH.
+func TestDoctorWithoutTokOnPath(t *testing.T) {
+	settings := sandbox(t)
+	t.Setenv("PATH", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	if out := checkTokOnPath(); len(out) != 1 || out[0].level != "ok" || !strings.Contains(out[0].detail, filepath.Dir(exe)) {
+		t.Errorf("with hooks only: %+v", out)
+	}
+
+	windsurf := filepath.Join(filepath.Dir(filepath.Dir(settings)), ".codeium", "windsurf", "memories", "global_rules.md")
+	if err := os.MkdirAll(filepath.Dir(windsurf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := install.RunInit(store.Open(), install.InitOptions{Tools: []string{"windsurf"}}); code != 0 {
+		t.Fatalf("init:\n%s", out)
+	}
+	if out := checkTokOnPath(); len(out) != 1 || out[0].level != "warn" || !strings.Contains(out[0].fix, filepath.Dir(exe)) {
+		t.Errorf("with a tool that follows a rule: %+v", out)
+	}
 }
