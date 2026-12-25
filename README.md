@@ -47,44 +47,44 @@ With tok
     ?? notes.md
 ```
 
-tok always runs the real command and keeps its exit code. It only changes what the model sees. When tok has to cut lines from a long result, or shortens the output of a failing command, it saves the full output and says where. `tok show` prints it. A failing command always keeps its error lines and the end of its output.
+tok always runs the real command and keeps its exit code. It only changes what the model sees. It leaves out lines it knows to be noise, such as progress and passing tests, and keeps the rest in the same order. When it has to cut a long result, a line marks the place. tok then saves the full output, as it also does when it shortens the output of a failing command, and says where. `tok show` prints it. A failing command always keeps its error lines and the end of its output.
 
 | Command | What tok returns |
 |---|---|
 | git status, diff, log | short status, changed lines, one line per commit |
-| jest, vitest, pytest, go test | failures with their messages, summary when green |
-| npm, pnpm, yarn install | installed count and new packages |
-| tsc, eslint, ruff | issues grouped by file and rule |
-| ls, cat, grep, find | compact listings, code aware, matched lines grouped by file |
-| docker, kubectl logs | repeated lines removed |
+| jest, vitest, pytest, go test | failures with their messages and the summary, without the passing tests |
+| npm, pnpm, yarn install | what was installed, warnings, and vulnerabilities, without progress lines |
+| tsc, eslint, ruff | each issue with its place and message, grouped by file |
+| ls, cat, grep, find | compact listings, code without comments, matched lines grouped by file |
+| docker, kubectl logs | the log with repeated lines counted, up to its end |
 
 How much you save depends on the output. Long, repetitive output shrinks the most, and short output passes through almost unchanged. Some examples, measured on tok's own repository:
 
 | Command | Before | After | Reduction |
 |---|---|---|---|
-| `git diff v0.4.5 v0.4.8` | 411 KB | 5.8 KB | 98% |
-| `grep -rn func internal` | 65 KB | 7.1 KB | 89% |
-| `git log -20` | 6.7 KB | 1.2 KB | 81% |
-| `cat internal/handlers/git.go` | 20 KB | 5.4 KB | 72% |
-| `ls -la internal/handlers` | 1.7 KB | 0.5 KB | 71% |
-| `git show a511c20` | 13.6 KB | 5.3 KB | 61% |
-| `find . -name '*.go'` | 2.7 KB | 1.7 KB | 35% |
+| `git diff v0.4.5 v0.4.8` | 411 KB | 7.1 KB | 98% |
+| `grep -rn func internal` | 85 KB | 7.0 KB | 92% |
+| `git log -20` | 6.6 KB | 1.4 KB | 79% |
+| `cat internal/handlers/git.go` | 16.2 KB | 6.5 KB | 60% |
+| `ls -la internal/handlers` | 1.4 KB | 0.4 KB | 73% |
+| `git show a511c20` | 13.6 KB | 5.2 KB | 62% |
+| `find . -name '*.go'` | 2.7 KB | 1.7 KB | 38% |
 | `git log --oneline -20` | 1 KB | 1 KB | 0% |
 
 `tok gain` shows the numbers for your own work.
 
-tok also caches read-only commands. If the assistant runs the same `git status` or `grep` again and the result has not changed, tok returns a small "unchanged" marker instead of the whole output. The marker only points back at output from the last 30 minutes. In Claude Code it also never points at another session, or at output from before the conversation was compacted or cleared. Claude Code's subagents start with a fresh context, so they always get the full output.
+tok also caches read-only commands. If the assistant runs the same `git status` or `grep` again and the result has not changed, tok returns a small "unchanged" marker instead of the whole output. This works in Claude Code only, where tok can tell sessions apart, and only when the output goes straight to it and not through a pipe or into a file. The marker never points at another session, at output from before the conversation was compacted or cleared, at output older than 30 minutes, or at output too long for Claude Code to have shown it in full. Claude Code's subagents start with a fresh context, so they always get the full output.
 
 The hook rewrites the commands listed under [Proxy commands](#proxy-commands), also behind launchers such as `npx`, `python -m`, or `uv run`. In a line with several commands joined by `&&`, `||`, or `;`, it rewrites each one it knows. A few commands work only when someone types the `tok` form, and the list marks them.
 
-The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command. It leaves other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, and commands that run another program, such as `docker run` or `go run`, alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
+The hook only rewrites a command when tok can run it with exactly the same meaning. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command, but not a head or tail that counts bytes or starts at a line, such as `tail -n +5`. After git or `diff` it keeps a head of up to 100 lines, and a tail of up to 50 lines only for commands such as `git status` and `git push`, because tok moves or shortens the lines a longer one would show. It leaves lines that define a shell function, other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, and commands that run another program, such as `docker run` or `go run`, alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`, `docker`, `kubectl`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
 
 ## Supported AI tools
 
 tok works in two modes:
 
 - **Automatic**: tok intercepts the command and compresses the output on its own.
-- **Guided**: tok adds a usage rule that asks the assistant to run commands through tok. Savings depend on the assistant following the rule.
+- **Guided**: tok adds a rule to the file where the tool keeps your global rules. The rule asks the assistant to run commands through tok, so the savings depend on the assistant following it.
 
 | Tool | Mode |
 |---|---|
@@ -92,11 +92,14 @@ tok works in two modes:
 | Antigravity | Automatic |
 | Cursor | Automatic (optional enforced mode) |
 | Windsurf | Guided (optional enforced mode) |
+| Devin Desktop | Guided |
 | GitHub Copilot (VS Code) | Guided |
 | Gemini CLI | Guided |
 | Cline / Roo Code | Guided |
 
-`tok init` detects the tools you have installed and sets up each one for you. For Claude Code it adds two hooks: one that rewrites Bash commands, and one at session start that lets tok tell sessions apart and notice when a conversation was compacted.
+`tok init` detects the tools you have installed and sets up each one for you. It keeps everything else in their settings as it is. When it can't read a settings file, for example because of a comment or a missing comma, it leaves that file alone and names the line.
+
+For Claude Code it adds two hooks: one that rewrites Bash commands, and one at session start that lets tok tell sessions apart and notice when a conversation was compacted. If you set `CLAUDE_CONFIG_DIR`, tok uses the settings in that folder.
 
 Cursor reads Claude Code's hooks from `~/.claude/settings.json`, so the two tools share one hook. `tok init --cursor` adds it there.
 
@@ -141,7 +144,7 @@ Windows (PowerShell):
 iwr -useb https://raw.githubusercontent.com/Kevalgor12/tok-proxy/main/scripts/install.ps1 | iex
 ```
 
-The installer downloads the right binary for your system, puts it in `~/.local/bin`, and sets up the hooks. On Windows it also adds that folder to your PATH, so open a new terminal afterward. On Linux and macOS it prints the line to add if the folder is not on your PATH yet.
+The installer downloads the right binary for your system, checks that it runs, puts it in `~/.local/bin`, and sets up your AI tools. On Windows it also adds that folder to your PATH, so open a new terminal afterward. On Linux and macOS it prints the line to add if the folder is not on your PATH yet.
 
 ### Update
 
@@ -212,7 +215,7 @@ The hooks call tok by its full path. If you move the binary, run `tok init` agai
 tok doctor
 ```
 
-`tok doctor` checks the binary, your PATH, the data files, and the Claude Code and Cursor hooks, and tells you what to fix if anything is off. `tok verify` lists the hook status of every supported tool.
+`tok doctor` checks the binary, your PATH, the data files, the config, and the setup in every AI tool it finds, and tells you what to fix if anything is off. `tok verify` lists every supported tool and how tok is set up in it.
 
 After a few sessions, see what you saved:
 
@@ -228,35 +231,35 @@ Run `tok --help` at any time for the complete list. tok reads the first word of 
 
 | Command | What it does |
 |---|---|
-| `tok git <args>` | Compressed git output |
-| `tok npm / pnpm / yarn <args>` | Compressed package manager output |
-| `tok pip / uv / bundle / gem / prisma <args>` | Installs become counts, codegen becomes one line |
-| `tok tsc <args>` | TypeScript errors grouped by file and code |
-| `tok jest / vitest / mocha <args>` | Failures when red, summary when green |
-| `tok pytest / rspec <args>` | Python and Ruby test results |
-| `tok rake test`, `tok playwright test` | Minitest and Playwright results |
-| `tok go <test, build, vet>` | Go tests and build output |
-| `tok cargo <test, build, clippy>` | Rust tests and compiler output |
-| `tok eslint / biome / prettier <args>` | Lint issues grouped by rule and file |
-| `tok ruff / golangci-lint / rubocop <args>` | Diagnostics grouped by code |
-| `tok next build` | Build output, route table dropped |
-| `tok gh <pr, issue, run> ...` | GitHub CLI tables become counts plus one short line per row; `--json`, `--jq` and `--template` output is kept as is |
+| `tok git <args>` | Short status, log, and diffs. Other commands lose only the transfer progress |
+| `tok npm / pnpm / yarn <args>` | No progress, funding, or notice lines |
+| `tok pip / uv / bundle / gem / prisma <args>` | No download or resolver lines |
+| `tok tsc <args>` | TypeScript errors grouped by file |
+| `tok jest / vitest / mocha <args>` | Failures and the summary, without the passing tests |
+| `tok pytest / rspec <args>` | Same for Python and Ruby tests |
+| `tok rake test`, `tok playwright test` | Same for Minitest and Playwright |
+| `tok go <test, build, vet>` | Failures and compiler messages, passing packages counted |
+| `tok cargo <test, build, clippy>` | Same for Rust |
+| `tok eslint / biome / prettier <args>` | Lint issues with their place and rule |
+| `tok ruff / golangci-lint / rubocop <args>` | Same, without the code frames |
+| `tok next build` | Warnings, errors, and routes, without the progress lines |
+| `tok gh <pr, issue, run> ...` | GitHub CLI tables become one short line per row; `--json`, `--jq` and `--template` output is kept as is |
 | `tok ls [path]` | Compact listing from your own ls |
-| `tok tree [path]` * | Tree view, noise folders hidden |
+| `tok tree [path]` * | Tree view, noise folders hidden. `-L N` sets the depth, `-I PATTERN` hides more |
 | `tok cat <file>` * | Code-aware filtering |
 | `tok grep / rg <pattern> [path]` | Matched lines grouped by file |
 | `tok find [args]` | Compact list |
-| `tok diff <a> <b>` | Changed lines with one line of context |
+| `tok diff <a> <b>` | Changed lines with one line of context, or as many as `-U` asks for |
 | `tok json <file>` * | Keys and types only, values hidden |
 | `tok smart <file>` * | Short file summary |
-| `tok docker <args>` | Deduplicated, error focused |
-| `tok kubectl <args>` | Same as docker |
-| `tok pulumi / terraform <args>` | Infra plans become a change summary |
-| `tok curl / wget <args>` | Large bodies compressed (for wget, when it prints the body with `-O -`) |
-| `tok env` * | Variable names only, values hidden. `tok printenv NAME` prints that one value |
+| `tok docker <args>` | Tables without padding, logs with repeated lines counted, no build or pull progress |
+| `tok kubectl <args>` | Same for tables and logs |
+| `tok pulumi / terraform <args>` | What will change, without the unchanged attributes |
+| `tok curl / wget <args>` | No progress meter. A large JSON body becomes its structure, a web page its text (for wget, when it prints the body with `-O -`) |
+| `tok env` * | Variable names only, values hidden. `tok printenv NAME` prints that one value, and `tok env NAME=x program` what the program prints |
 | `tok err <cmd> [args]` * | Run a command, return only its stderr |
-| `tok proxy <cmd> [args]` * | Run without filtering, record the run only |
-| `tok summary <cmd> [args]` * | Run any command, generic summary |
+| `tok proxy <cmd> [args]` * | Run without filtering, only record the run |
+| `tok summary <cmd> [args]` * | Run any command, show 30 lines of its output at most |
 | `tok <any other command>` * | Repeated lines removed, long output cut |
 
 \* The hook does not rewrite these. They work when you or the assistant type the `tok` form.
@@ -267,7 +270,7 @@ Put flags before the command. Flags after the command name go to the command its
 
 | Flag | Effect |
 |---|---|
-| `-u`, `--ultra-compact` | Maximum compression |
+| `-u`, `--ultra-compact` | Show fewer lines |
 | `-v`, `-vv`, `-vvv` | Print the savings after the output, then also the raw output, then also debug details |
 | `--no-track` | Do not record this run |
 | `--no-cache` | Bypass the output cache |
@@ -280,32 +283,35 @@ Put flags before the command. Flags after the command name go to the command its
 
 | Command | What it shows |
 |---|---|
-| `tok gain` | How many tokens tok saved |
+| `tok gain` | How many tokens tok saved, and what they are worth |
 | `tok gain --graph / --history / --daily` | Chart, last 20 commands, and per-day views |
 | `tok gain --format json` | Export as JSON |
-| `tok stats` | AI token consumption |
+| `tok stats` | Tokens your AI tools used, by model, with the cost where it is known |
 | `tok stats --model NAME` | Filter by model name |
 | `tok stats --daily / --weekly / --monthly / --graph` | Period views |
 | `tok stats --export json / csv` | Export |
-| `tok econ` | Cost, savings, and return on spend |
+| `tok econ` | What your AI usage cost, and what the saved tokens are worth next to it |
 | `tok econ --daily / --weekly / --monthly` | Period breakdown |
+| `tok econ --export json / csv` | Export. The CSV has one line per day |
 | `tok cache` | Output cache stats |
 | `tok cache --list / --clear` | List reused commands, or empty the cache |
 | `tok show [N] / --list` | Print a full output tok saved when it shortened a result |
 | `tok session` | Share of commands tok shortened, per stretch of activity (a gap over 30 minutes starts a new one) |
 | `tok discover [--days N]` | Commands in recent Claude Code sessions that tok doesn't handle, by output size (last 7 days by default) |
 | `tok doctor` | Full self-check |
-| `tok verify` | Hook status per tool |
+| `tok verify` | How tok is set up in each AI tool |
 | `tok hook-test` | Send test commands through the hook and check its answers |
+
+Days, weeks, and months in the reports follow your computer's time zone.
 
 ### Usage data
 
-These feed `tok stats` and `tok econ`.
+These feed `tok stats` and `tok econ`. You can run them again at any time: tok counts each response once. ccusage knows the cost, and Claude Code's logs don't, so tok uses the ccusage records for the days that have them.
 
 | Command | What it does |
 |---|---|
-| `tok usage ingest --claude-code [--since DATE]` | Read token usage from Claude Code logs |
-| `tok usage ingest --ccusage [--since DATE]` | Read usage from the ccusage tool (runs it with `npx` if it isn't installed) |
+| `tok usage ingest --claude-code [--since DATE]` | Read token usage from Claude Code's logs, from a day such as `2026-01-31` on |
+| `tok usage ingest --ccusage [--since DATE]` | Read usage and cost from the ccusage tool, for the last 90 days by default (runs it with `npx` if it isn't installed) |
 | `tok usage log --model NAME --input N --output N [...]` | Add one usage row by hand |
 | `tok usage models` | List models seen in the local store |
 
@@ -313,17 +319,17 @@ These feed `tok stats` and `tok econ`.
 
 | Command | What it does |
 |---|---|
-| `tok init` | Detect all tools and set up hooks |
-| `tok init --claude / --cursor / --copilot / --gemini / --windsurf / --cline / --antigravity` | Set up one tool |
+| `tok init` | Set up every AI tool found on this computer |
+| `tok init --claude / --cursor / --copilot / --gemini / --windsurf / --cline / --antigravity` | Set up the tools named, even if tok doesn't find them. `--windsurf` also stands for Devin Desktop, `--cline` for Roo Code |
 | `tok init --cursor --enforce`, `tok init --windsurf --enforce` | Turn on the enforced mode (experimental) |
-| `tok init --uninstall` | Remove all hooks |
+| `tok init --uninstall` | Remove tok from every tool |
 | `tok init --uninstall --gemini` | Remove tok from one tool |
-| `tok init --show` | Show hook status |
+| `tok init --show` | Same as `tok verify` |
 | `tok version` | Version and local row counts |
 
 ## Configuration
 
-tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust compression limits, token pricing, which read-only commands to cache and for how long (`cache.ttlMinutes`, 30 by default), which commands to run untouched (`excludeCommands`), and which folders to treat as noise. A missing or invalid config falls back to defaults, so tok never breaks on a bad file.
+tok keeps its data and settings in `~/.tok` (`C:\Users\<you>\.tok` on Windows). The config file `~/.tok/config.json` is created with sensible defaults on first run. You can adjust compression limits, which read-only commands to cache and for how long (`cache.ttlMinutes`, 30 by default), which commands to run untouched (`excludeCommands`, by the name of the tool, also behind `npx` and the like), and which folders to treat as noise. Add `tokenPricePer1k` to set what 1,000 saved tokens are worth in the reports. The default is 0.002 dollars, which is $2 per million tokens. A setting tok can't read keeps its default, and `tok doctor` names it.
 
 Common environment variables:
 
@@ -332,8 +338,8 @@ Common environment variables:
 | `TOK_HOME` | Data and config directory (default `~/.tok`) |
 | `TOK_NO_TRACK=1` | Do not record this run |
 | `TOK_NO_CACHE=1` | Bypass the output cache |
-| `TOK_ULTRA_COMPACT=1` | Force maximum compression |
-| `TOK_PRICE` | Price per 1,000 tokens used in the savings reports |
+| `TOK_ULTRA_COMPACT=1` | Same as `-u` for every command |
+| `TOK_PRICE` | Price of 1,000 tokens in dollars for the savings reports, instead of `tokenPricePer1k` |
 
 ## Privacy
 
@@ -356,9 +362,9 @@ Apart from that, tok never records command text or arguments, command output, fi
 
 ## Uninstall
 
-You can remove tok completely from any OS. If you set `TOK_HOME`, delete that folder instead of `~/.tok`. Remove the hooks first, then delete the data and the binary.
+You can remove tok completely from any OS. If you set `TOK_HOME`, delete that folder instead of `~/.tok`. Take tok out of your AI tools first, then delete the data and the binary.
 
-**1. Remove all hooks:**
+**1. Remove tok from your AI tools:**
 
 ```bash
 tok init --uninstall

@@ -3,7 +3,7 @@
 tok has been rewritten from Node/TypeScript to Go: a single native binary instead of a
 bundled Node runtime, with the same behavior, CLI, and hook protocol.
 
-**Status: complete.** All 10 phases are done - 14 `internal` packages plus `cmd/tok`, pure
+**Status: complete.** All 10 phases are done - 15 `internal` packages plus `cmd/tok`, pure
 standard library (`go.mod` has no `require`s), and the Node source has been removed.
 
 ## Why
@@ -32,6 +32,7 @@ internal/
   handlers/              per-command output compressors (git, docker, gh, files, ...)
   analytics/             gain, stats, econ, session, discover
   usage/                 AI-usage ingestion (Claude Code logs, ccusage)
+  transcript/            finds and reads Claude Code's session logs
   install/               init: detect AI tools, add or remove hooks and rule files
   doctor/                doctor, verify, hook-test
   util/                  generic helpers: numbers, dates, tokens, paths, files
