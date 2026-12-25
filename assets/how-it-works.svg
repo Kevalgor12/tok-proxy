@@ -23,5 +23,5 @@ text{font-family:-apple-system,'Segoe UI',system-ui,Roboto,'Helvetica Neue',Aria
 <text class="name" x="500" y="84">Your machine</text><text class="code" x="500" y="111">git status</text><text class="what" x="500" y="212">runs the real command</text>
 <text class="name" x="700" y="84">tok</text><text class="code cut" x="700" y="111">(use "git add"...)</text><text class="what" x="700" y="212">drops the noise</text>
 <text class="name" x="900" y="84">Assistant</text><text class="code" x="900" y="111">M src/app.ts</text><text class="what" x="900" y="212">reads the short version</text>
-<text class="what" x="500" y="262" style="fill:#fff;font-size:17px">Same command, same exit code, shorter text for the model to read.</text>
+<text class="what" x="500" y="262" style="fill:#fff;font-size:17px">Same command, shorter text for the model to read.</text>
 </svg>

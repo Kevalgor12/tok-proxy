@@ -81,7 +81,7 @@ If the assistant needs more, the last line says where the full output is, and `t
 
 <p align="center"><img src="assets/how-it-works.svg" alt="The assistant wants to run git status. The hook puts tok in front. Your machine runs the real command. tok drops the noise. The assistant reads the short version." width="100%"></p>
 
-tok runs the real command and returns its exit code. What changes is the text the model reads:
+tok runs the real command and returns its exit code ([with one exception](#flags)). What changes is the text the model reads:
 
 - **Noise goes.** Progress bars, passing tests, hints, and the like.
 - **The rest stays in order.** When a command fails, tok keeps the error lines and the end of the output.
@@ -101,7 +101,9 @@ tok runs the real command and returns its exit code. What changes is the text th
 
 The hook rewrites the commands listed under [Proxy commands](#proxy-commands), also behind launchers such as `npx`, `python -m`, or `uv run`. In a line with several commands joined by `&&`, `||`, or `;`, it rewrites each one it knows. A few commands work only when someone types the `tok` form, and the list marks them.
 
-The hook rewrites a command only when it can tell that the command does the same with tok in front. When in doubt, it leaves the command alone. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command, but not a head or tail that counts bytes or starts at a line, such as `tail -n +5`. After git or `diff` it keeps a head of up to 100 lines, and a tail of up to 50 lines only for commands such as `git status` and `git push`, because tok moves or shortens the lines a longer one would show. It leaves lines that define a shell function, other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, and commands that run another program, such as `docker run` or `go run`, alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`, `docker`, `kubectl`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
+The hook rewrites a command only when it can tell that the command does the same with tok in front. When in doubt, it leaves the command alone. It keeps `| head`, `| tail`, `| cat`, `2>&1`, `2>/dev/null`, and `< /dev/null` after the command, but not a head or tail that counts bytes or starts at a line, such as `tail -n +5`. After git or `diff` it keeps a head of up to 100 lines, and a tail of up to 50 lines only for commands such as `git status` and `git push`, because tok moves or shortens the lines a longer one would show. It leaves lines that define a shell function, other pipes and redirects, `$(...)`, heredocs, background commands, dev servers, watch modes, commands that run another program, such as `docker run` or `go run`, and tools you excluded in the [configuration](#configuration) alone. With `grep` or `rg` before `| head -N` or `| tail -N`, tok prints one line per match so the pipe keeps the same matches, and it stops the search as soon as head would. Other listings and downloads (`find`, `ls`, `curl`, `wget`, `gh`, `docker`, `kubectl`) are left alone with a head or tail pipe, because tok shortens their output and the pipe would cut tok's summary instead of the real lines.
+
+tok starts the program itself, so a shell alias or function of the same name has no effect. If you need yours, add the name to `excludeCommands` in the [configuration](#configuration). Output longer than about 8 MB is not shortened: tok passes it on as it comes.
 
 </details>
 
@@ -119,13 +121,13 @@ Measured on tok's own repository and rounded:
 | Command | Before, about | After, about | Shorter by |
 |---|---|---|---|
 | `git diff v0.4.5 v0.4.8` | 410 KB | 7 KB | over 95% |
-| `grep -rn func internal` | 85 KB | 7 KB | about 90% |
-| `git log -20` | 6.5 KB | 1.5 KB | about 80% |
+| `grep -rn func internal` | 90 KB | 7 KB | about 90% |
+| `git log -20 v0.4.10` | 6 KB | 1.5 KB | about 80% |
 | `ls -la internal/handlers` | 1.5 KB | 0.5 KB | about 75% |
 | `git show a511c20` | 13.5 KB | 5 KB | about 60% |
 | `cat internal/handlers/git.go` | 16 KB | 6.5 KB | about 60% |
-| `find . -name '*.go'` | 2.5 KB | 1.5 KB | about 40% |
-| `git log --oneline -20` | 1 KB | 1 KB | nothing |
+| `find . -name '*.go'` | 3 KB | 1.5 KB | about 40% |
+| `git log --oneline -20 v0.4.10` | 1 KB | 1 KB | nothing |
 
 </details>
 
@@ -136,7 +138,9 @@ tok also caches read-only commands. If the assistant runs the same `git status` 
 <details>
 <summary><b>When the marker appears</b></summary>
 
-This works in Claude Code only, where tok can tell sessions apart, and only when the output goes straight to it and not through a pipe or into a file. tok doesn't use the marker for output from another session, from before the conversation was compacted or cleared, older than 30 minutes, or too long for Claude Code to have shown it in full. Claude Code's subagents start with a fresh context, so they always get the full output.
+This works in Claude Code only, where tok can tell sessions apart, and only when the output goes straight to it and not through a pipe or into a file. tok doesn't use the marker for output from another session, from before the conversation was compacted or cleared, older than 30 minutes, or too long for Claude Code to have shown it in full, nor in a line with other commands that print something. Claude Code's subagents start with a fresh context, so they always get the full output.
+
+tok can't notice when you rewind a conversation, so a marker may then point at output that is gone. The marker says how to get it back: the same command with `tok --no-cache` in front.
 
 </details>
 
@@ -194,7 +198,7 @@ The installer downloads the right binary for your system, checks that it runs, p
 
 ### Direct download
 
-tok is a single self-contained binary. No Node, no runtime, nothing else to install.
+tok is one self-contained file and needs no runtime. The files below run on Windows 10, macOS 13, and Linux with kernel 3.2, or anything newer.
 
 | System | Download |
 |---|---|
@@ -304,9 +308,9 @@ tok reads the first word of the command and trims the output to match.
 | `tok curl / wget <args>` | No progress meter. A large JSON body becomes its structure, a web page its text (for wget, when it prints the body with `-O -`) |
 | `tok env` * | Variable names only, values hidden. `tok printenv NAME` prints that one value, and `tok env NAME=x program` what the program prints |
 | `tok err <cmd> [args]` * | Run a command, return only its stderr |
-| `tok proxy <cmd> [args]` * | Run without filtering, only record the run |
+| `tok proxy <cmd> [args]` * | Run as if tok were not there, only record the run |
 | `tok summary <cmd> [args]` * | Run any command, show 30 lines of its output at most |
-| `tok <any other command>` * | Repeated lines removed, long output cut |
+| `tok <any other command>` * | Blank lines removed, long output cut to its start, its end, and lines that look like errors |
 
 \* The hook does not rewrite these. They work when you or the assistant type the `tok` form.
 
@@ -326,6 +330,7 @@ Put flags before the command. Flags after the command name go to the command its
 | `--no-track` | Do not record this run |
 | `--no-cache` | Bypass the output cache |
 | `--no-stderr` | Drop the command's stderr (what `2>/dev/null` becomes) |
+| `--exit-zero` | Exit with 0 when the command exits with 1. In Claude Code, the hook adds it to `grep`, `rg`, `find`, `diff`, `git diff`, and `git grep`, where 1 usually means "no match" or "different". Claude Code knows that about these commands, but would take it for an error of tok |
 | `--head N`, `--tail N` | grep and rg only: keep the first or last N lines, for a following `\| head -N` or `\| tail -N`. `--head` stops the search after N lines |
 | `--version` | Print version and exit |
 | `-h`, `--help` | Print help and exit |
